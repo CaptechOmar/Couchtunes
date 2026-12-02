@@ -3158,10 +3158,14 @@ window.addEventListener('keyup', e => {
   function tick() {
     const pads = Array.prototype.slice.call(navigator.getGamepads() || []);   // old TVs return a list object without array methods
     on = active();
-    for (const g of pads) {
-      if (!g || !g.connected) continue;
-      const b = i => !!(g.buttons[i] && g.buttons[i].pressed);
-      const ax = g.axes[0] || 0, ay = g.axes[1] || 0;
+    // One state for all connected pads. A single controller can show up as several entries (a Bluetooth DualShock with its motion sensors,
+    // or a virtual pad next to the real one, as on Bazzite). Handling each entry on its own made the idle copy release a button the
+    // moving one had just pressed, so a single press fired again on every frame.
+    const live = pads.filter(g => g && g.connected);
+    {
+      const b = i => live.some(g => !!(g.buttons[i] && g.buttons[i].pressed));
+      const axis = n => live.reduce((m, g) => { const v = g.axes[n] || 0; return Math.abs(v) > Math.abs(m) ? v : m; }, 0);
+      const ax = axis(0), ay = axis(1);
       pulse('left', b(14) || ax < -0.6, () => dirKey(37, 'ArrowLeft', 'left'), true);
       pulse('right', b(15) || ax > 0.6, () => dirKey(39, 'ArrowRight', 'right'), true);
       pulse('up', b(12) || ay < -0.6, () => dirKey(38, 'ArrowUp', 'up'), true);
