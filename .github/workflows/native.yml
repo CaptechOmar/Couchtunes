@@ -43,7 +43,7 @@ jobs:
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
           sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VER\"/" native/pkg/appinfo.json
           cp native/pkg/appinfo.json native/pkg/icon.png native/pkg/largeIcon.png stage/
-          cp native/assets/appfont.ttf stage/
+          cp native/assets/*.ttf stage/
           ares-package stage -o out --no-minify
           ls -la out
       - uses: actions/upload-artifact@v4

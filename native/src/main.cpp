@@ -1,176 +1,56 @@
-// Couchtunes native: a proof of concept for LG webOS (and desktop, for development).
-// Draws everything itself with SDL2, so there is no browser engine in the way.
+// Couchtunes native: a C++/SDL2 client for Navidrome / Subsonic servers for LG webOS (and desktop, for development).
+// Draws everything itself, so there is no browser engine in the way.
 #include <SDL.h>
 #include <SDL_image.h>
 #include <SDL_mixer.h>
-#include "shape.h"
-#include <curl/curl.h>
-
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstdint>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <set>
-#include <sstream>
-#include <string>
 #include <thread>
-#include <vector>
 
-#include "json.h"
+#include "icons.h"
+#include "net.h"
+#include "shape.h"
 
 static const int W = 1920, H = 1080;
-static const SDL_Color BG = {18, 18, 20, 255}, FG = {245, 245, 247, 255}, DIM = {152, 152, 160, 255}, ACC = {250, 88, 106, 255}, CARD = {38, 38, 42, 255};
 
-// ---------------------------------------------------------------- config and server
+// ---------------------------------------------------------------- theme
 
-struct Config { std::string server, user, password; bool insecure = false; };
-static Config cfg;
-static std::string cfgPathUsed, cfgError;
-
-static bool readFile(const std::string& p, std::string& out) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return false;
-  std::stringstream ss; ss << f.rdbuf(); out = ss.str();
-  return true;
-}
-
-static std::vector<std::string> configPaths(const char* arg) {
-  std::vector<std::string> v;
-  if (arg) v.push_back(arg);
-  if (const char* e = getenv("COUCHTUNES_CONFIG")) v.push_back(e);
-  v.push_back("config.json");
-  v.push_back("/home/root/couchtunes-native.json");
-  v.push_back("/media/developer/couchtunes-native.json");
-  if (const char* h = getenv("HOME")) v.push_back(std::string(h) + "/.couchtunes-native.json");
-  return v;
-}
-
-static bool loadConfig(const char* arg) {
-  for (auto& p : configPaths(arg)) {
-    std::string t;
-    if (!readFile(p, t)) continue;
-    bool ok; J j = parse_json(t, &ok);
-    if (!ok) { cfgError = "Could not read " + p; return false; }
-    cfg.server = j["server"].str(); cfg.user = j["user"].str(); cfg.password = j["password"].str();
-    cfg.insecure = j["insecure"].b;
-    while (!cfg.server.empty() && cfg.server.back() == '/') cfg.server.pop_back();
-    cfgPathUsed = p;
-    if (cfg.server.empty() || cfg.user.empty()) { cfgError = p + " needs server, user and password"; return false; }
-    return true;
+struct Theme {
+  SDL_Color fg, fg2, fg3, focus, focusText, pill, pillSel, btn;
+  int meshN; struct Blob { float rx, ry, cx, cy; SDL_Color c; } mesh[5]; SDL_Color base;
+};
+static Theme TH;
+static void setTheme(bool dark) {
+  if (!dark) {
+    TH = {{29, 29, 31, 255}, {110, 110, 115, 255}, {161, 161, 166, 255}, {255, 255, 255, 255}, {29, 29, 31, 255}, {255, 255, 255, 255}, {0, 0, 0, 255}, {90, 100, 140, 255}, 5,
+          {{.60f, .55f, .08f, .12f, {214, 200, 160, 255}}, {.55f, .55f, .96f, .04f, {143, 227, 230, 255}}, {.60f, .50f, .52f, .48f, {183, 195, 222, 255}},
+           {.50f, .55f, .14f, .96f, {240, 187, 152, 255}}, {.55f, .55f, .94f, .94f, {159, 176, 189, 255}}}, {201, 207, 214, 255}};
+  } else {
+    TH = {{245, 245, 247, 255}, {161, 161, 166, 255}, {110, 110, 115, 255}, {72, 72, 76, 255}, {245, 245, 247, 255}, {255, 255, 255, 255}, {255, 255, 255, 255}, {200, 205, 230, 255}, 5,
+          {{.60f, .55f, .08f, .12f, {58, 53, 36, 255}}, {.55f, .55f, .96f, .04f, {18, 67, 71, 255}}, {.60f, .50f, .52f, .48f, {34, 44, 69, 255}},
+           {.50f, .55f, .14f, .96f, {74, 44, 26, 255}}, {.55f, .55f, .94f, .94f, {31, 43, 53, 255}}}, {21, 23, 27, 255}};
   }
-  cfgError = "No config file found";
-  return false;
 }
+static bool darkTheme = false;
 
-static size_t curlWrite(char* p, size_t s, size_t n, void* ud) { ((std::string*)ud)->append(p, s * n); return s * n; }
+// ---------------------------------------------------------------- main-thread queue and workers
 
-static std::string urlEnc(const std::string& s) {
-  std::string o; char b[4];
-  for (unsigned char c : s) {
-    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o += (char)c;
-    else { snprintf(b, sizeof b, "%%%02X", c); o += b; }
-  }
-  return o;
-}
+static std::mutex pmMu; static std::vector<std::function<void()>> pmQ;
+static void postMain(std::function<void()> f) { std::lock_guard<std::mutex> l(pmMu); pmQ.push_back(std::move(f)); }
+static void pumpMain() { std::vector<std::function<void()>> q; { std::lock_guard<std::mutex> l(pmMu); q.swap(pmQ); } for (auto& f : q) f(); }
 
-// MD5 (RFC 1321). Written out here because the TV ships OpenSSL 3 and the toolchain links OpenSSL 1.1.
-static std::string md5hex(const std::string& in) {
-  static const uint32_t K[64] = {
-    0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
-    0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
-    0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
-    0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391};
-  static const int Rr[64] = {7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22, 5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
-                             4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23, 6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21};
-  uint32_t a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
-  std::string m = in; m += (char)0x80;
-  while (m.size() % 64 != 56) m += (char)0;
-  uint64_t bits = (uint64_t)in.size() * 8;
-  for (int i = 0; i < 8; i++) m += (char)((bits >> (8 * i)) & 0xff);
-  for (size_t off = 0; off < m.size(); off += 64) {
-    uint32_t w[16];
-    for (int i = 0; i < 16; i++) w[i] = (uint8_t)m[off + i * 4] | ((uint8_t)m[off + i * 4 + 1] << 8) | ((uint8_t)m[off + i * 4 + 2] << 16) | ((uint32_t)(uint8_t)m[off + i * 4 + 3] << 24);
-    uint32_t a = a0, b = b0, c = c0, d = d0;
-    for (int i = 0; i < 64; i++) {
-      uint32_t f; int g;
-      if (i < 16) { f = (b & c) | (~b & d); g = i; }
-      else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
-      else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
-      else { f = c ^ (b | ~d); g = (7 * i) % 16; }
-      uint32_t t = d; d = c; c = b;
-      uint32_t x = a + f + K[i] + w[g];
-      b = b + ((x << Rr[i]) | (x >> (32 - Rr[i]))); a = t;
-    }
-    a0 += a; b0 += b; c0 += c; d0 += d;
-  }
-  char h[33]; uint32_t v[4] = {a0, b0, c0, d0};
-  for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) snprintf(h + i * 8 + j * 2, 3, "%02x", (v[i] >> (8 * j)) & 0xff);
-  return h;
-}
-
-static std::string apiUrl(const std::string& method, const std::string& extra = "") {
-  static std::atomic<unsigned> ctr{1};
-  char salt[24]; snprintf(salt, sizeof salt, "%08x%04x", (unsigned)SDL_GetTicks() * 2654435761u, ctr++);
-  std::string u = cfg.server + "/rest/" + method + ".view?u=" + urlEnc(cfg.user) + "&t=" + md5hex(cfg.password + salt) +
-                  "&s=" + salt + "&v=1.16.1&c=couchtunes-native&f=json";
-  if (!extra.empty()) u += "&" + extra;
-  return u;
-}
-
-static bool httpGet(const std::string& url, std::string& out, long* code = nullptr) {
-  CURL* c = curl_easy_init();
-  if (!c) return false;
-  out.clear();
-  curl_easy_setopt(c, CURLOPT_URL, url.c_str());
-  curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, curlWrite);
-  curl_easy_setopt(c, CURLOPT_WRITEDATA, &out);
-  curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-  curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
-  curl_easy_setopt(c, CURLOPT_TIMEOUT, 120L);
-  curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-  if (cfg.insecure) { curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 0L); curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 0L); }
-  else {
-    for (const char* ca : {"/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-bundle.crt", "/etc/pki/tls/certs/ca-bundle.crt"}) {
-      FILE* f = fopen(ca, "r"); if (f) { fclose(f); curl_easy_setopt(c, CURLOPT_CAINFO, ca); break; }
-    }
-  }
-  CURLcode rc = curl_easy_perform(c);
-  long hc = 0; curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &hc);
-  if (code) *code = hc;
-  curl_easy_cleanup(c);
-  return rc == CURLE_OK && hc >= 200 && hc < 300;
-}
-
-static J apiCall(const std::string& method, const std::string& extra, std::string* err) {
-  std::string body; long code = 0;
-  if (!httpGet(apiUrl(method, extra), body, &code)) { if (err) *err = "Request failed (" + std::to_string(code) + ")"; return J(); }
-  bool ok; J j = parse_json(body, &ok);
-  const J& r = j["subsonic-response"];
-  if (!ok || r["status"].str() != "ok") { if (err) *err = r["error"]["message"].str("Unexpected reply"); return J(); }
-  return r;
-}
-
-// ---------------------------------------------------------------- data
-
-struct Album { std::string id, name, artist, cover; int year = 0; };
-struct Song { std::string id, title, artist, cover; int duration = 0, track = 0; };
-
-static Album albumOf(const J& a) { return {a["id"].str(), a["name"].str(a["title"].str()), a["artist"].str(), a["coverArt"].str(a["id"].str()), (int)a["year"].num()}; }
-static Song songOf(const J& s) { return {s["id"].str(), s["title"].str(), s["artist"].str(), s["coverArt"].str(s["albumId"].str()), (int)s["duration"].num(), (int)s["track"].num()}; }
-
-// ---------------------------------------------------------------- background work
-
-struct Job { std::function<void()> fn; };
 class Pool {
  public:
   explicit Pool(int n) { for (int i = 0; i < n; i++) th.emplace_back([this] { run(); }); }
@@ -186,268 +66,746 @@ class Pool {
   }
   std::vector<std::thread> th; std::deque<std::function<void()>> q; std::mutex m; std::condition_variable cv; bool stop = false;
 };
+static Pool pool(4);
+
+// ---------------------------------------------------------------- data
+
+struct Card { char kind = 'a'; std::string id, title, sub, cover; };     // a album, r artist, p playlist
+struct Song { std::string id, title, artist, album, albumId, cover; int duration = 0, track = 0; bool starred = false; };
+
+static Card cardAlbum(const J& a) { return {'a', a["id"].str(), a["name"].str(a["title"].str()), a["artist"].str(), a["coverArt"].str(a["id"].str())}; }
+static Card cardArtist(const J& a) { int n = (int)a["albumCount"].num(); return {'r', a["id"].str(), a["name"].str(), n ? std::to_string(n) + (n == 1 ? " album" : " albums") : "", a["coverArt"].str(a["id"].str())}; }
+static Card cardPlaylist(const J& a) { int n = (int)a["songCount"].num(); return {'p', a["id"].str(), a["name"].str(), std::to_string(n) + (n == 1 ? " song" : " songs"), a["coverArt"].str(a["id"].str())}; }
+static Song songOf(const J& s) {
+  return {s["id"].str(), s["title"].str(), s["artist"].str(), s["album"].str(), s["albumId"].str(), s["coverArt"].str(s["albumId"].str()),
+          (int)s["duration"].num(), (int)s["track"].num(), !s["starred"].str().empty()};
+}
+
+template <class T> struct Feed {
+  std::vector<T> items; bool loading = false, done = false; int offset = 0;
+  std::function<void(int, std::vector<T>&, std::string&, bool&)> fetch;
+};
+using CardFeed = Feed<Card>; using SongFeed = Feed<Song>;
+static std::string status;
+
+template <class T> static void feedMore(const std::shared_ptr<Feed<T>>& f) {
+  if (f->loading || f->done || !f->fetch) return;
+  f->loading = true; int off = f->offset;
+  pool.push([f, off] {
+    std::vector<T> out; std::string err; bool last = false;
+    f->fetch(off, out, err, last);
+    postMain([f, out = std::move(out), err, last]() mutable {
+      f->loading = false;
+      if (!err.empty()) { status = err; f->done = true; return; }
+      f->offset += (int)out.size();
+      for (auto& c : out) f->items.push_back(std::move(c));
+      if (last || out.empty()) f->done = true;
+    });
+  });
+}
+
+static std::shared_ptr<CardFeed> albumFeed(const std::string& type, const std::string& extra = "", int page = 60) {
+  auto f = std::make_shared<CardFeed>();
+  f->fetch = [=](int off, std::vector<Card>& out, std::string& err, bool& last) {
+    J r = apiCall("getAlbumList2", "type=" + type + "&size=" + std::to_string(page) + "&offset=" + std::to_string(off) + extra, &err);
+    if (!err.empty()) return;
+    for (auto* a : r["albumList2"]["album"].list()) if (a->t == J::Obj) out.push_back(cardAlbum(*a));
+    last = (int)out.size() < page;
+  };
+  return f;
+}
+static std::shared_ptr<CardFeed> artistFeed() {
+  auto f = std::make_shared<CardFeed>();
+  f->fetch = [](int, std::vector<Card>& out, std::string& err, bool& last) {
+    J r = apiCall("getArtists", "", &err); if (!err.empty()) return;
+    for (auto* ix : r["artists"]["index"].list()) for (auto* a : (*ix)["artist"].list()) if (a->t == J::Obj) out.push_back(cardArtist(*a));
+    last = true;
+  };
+  return f;
+}
+static std::shared_ptr<CardFeed> playlistFeed() {
+  auto f = std::make_shared<CardFeed>();
+  f->fetch = [](int, std::vector<Card>& out, std::string& err, bool& last) {
+    J r = apiCall("getPlaylists", "", &err); if (!err.empty()) return;
+    for (auto* a : r["playlists"]["playlist"].list()) if (a->t == J::Obj) out.push_back(cardPlaylist(*a));
+    last = true;
+  };
+  return f;
+}
+static std::shared_ptr<SongFeed> songFeed() {
+  auto f = std::make_shared<SongFeed>();
+  f->fetch = [](int off, std::vector<Song>& out, std::string& err, bool& last) {
+    J r = apiCall("search3", "query=&artistCount=0&albumCount=0&songCount=100&songOffset=" + std::to_string(off), &err); if (!err.empty()) return;
+    for (auto* s : r["searchResult3"]["song"].list()) if (s->t == J::Obj) out.push_back(songOf(*s));
+    last = out.size() < 100;
+  };
+  return f;
+}
+// Favorites come from one call; each section picks its own part
+static std::shared_ptr<CardFeed> starredCards(bool artists) {
+  auto f = std::make_shared<CardFeed>();
+  f->fetch = [artists](int, std::vector<Card>& out, std::string& err, bool& last) {
+    J r = apiCall("getStarred2", "", &err); if (!err.empty()) return;
+    if (artists) { for (auto* a : r["starred2"]["artist"].list()) if (a->t == J::Obj) out.push_back(cardArtist(*a)); }
+    else for (auto* a : r["starred2"]["album"].list()) if (a->t == J::Obj) out.push_back(cardAlbum(*a));
+    last = true;
+  };
+  return f;
+}
+static std::shared_ptr<SongFeed> starredSongs() {
+  auto f = std::make_shared<SongFeed>();
+  f->fetch = [](int, std::vector<Song>& out, std::string& err, bool& last) {
+    J r = apiCall("getStarred2", "", &err); if (!err.empty()) return;
+    for (auto* s : r["starred2"]["song"].list()) if (s->t == J::Obj) { Song x = songOf(*s); x.starred = true; out.push_back(x); }
+    last = true;
+  };
+  return f;
+}
 
 // ---------------------------------------------------------------- rendering helpers
 
 static SDL_Renderer* R;
-static Font *fS, *fM, *fL, *fXL;
+static int frameNo = 0;
+static std::map<std::string, Font*> fonts; static std::string fontDir;
+static Font* F(int px, int weight = 0) {
+  std::string k = std::to_string(px) + "/" + std::to_string(weight);
+  auto it = fonts.find(k); if (it != fonts.end()) return it->second;
+  static const char* names[3] = {"Inter-Regular.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf"};
+  Font* f = fontOpen(fontDir + names[weight], px);
+  Font* fb = fontOpen(fontDir + "fallback.ttf", px);
+  if (!f) f = fb;
+  if (f && fb && f != fb) fontSetFallback(f, fb);
+  return fonts[k] = f;
+}
 
-struct Tex { SDL_Texture* t = nullptr; int w = 0, h = 0; };
+struct Tex { SDL_Texture* t = nullptr; SDL_Texture* blur = nullptr; int w = 0, h = 0; int used = 0; };
 
 static std::map<std::string, Tex> textCache;
 static Tex text(Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
-  if (s.empty()) return {};
-  std::string k = std::to_string((uintptr_t)f) + "|" + std::to_string(maxW) + "|" + std::to_string(c.r) + "," + std::to_string(c.g) + "|" + s;
+  if (s.empty() || !f) return {};
+  std::string k = std::to_string((uintptr_t)f) + "|" + std::to_string(maxW) + "|" + std::to_string(c.r) + "," + std::to_string(c.g) + "," + std::to_string(c.b) + "|" + s;
   auto it = textCache.find(k);
   if (it != textCache.end()) return it->second;
-  if (textCache.size() > 600) { for (auto& e : textCache) SDL_DestroyTexture(e.second.t); textCache.clear(); }
-  // cut long text with an ellipsis so it fits the card
+  if (textCache.size() > 900) { for (auto& e : textCache) SDL_DestroyTexture(e.second.t); textCache.clear(); }
   std::string base = s, shown = s;
   SDL_Surface* sf = renderText(f, shown, c);
   while (sf && maxW && sf->w > maxW && !base.empty()) {
     SDL_FreeSurface(sf);
     size_t n = base.size() - 1;
-    while (n > 0 && (base[n] & 0xC0) == 0x80) n--;                  // do not cut inside a UTF-8 sequence
+    while (n > 0 && (base[n] & 0xC0) == 0x80) n--;
     base.resize(n);
     while (!base.empty() && base.back() == ' ') base.pop_back();
     shown = base + "\xE2\x80\xA6";
     sf = renderText(f, shown, c);
   }
   if (!sf) return {};
-  Tex t{SDL_CreateTextureFromSurface(R, sf), sf->w, sf->h};
+  Tex t; t.t = SDL_CreateTextureFromSurface(R, sf); t.w = sf->w; t.h = sf->h;
+  SDL_SetTextureBlendMode(t.t, SDL_BLENDMODE_BLEND);
   SDL_FreeSurface(sf);
   textCache[k] = t;
   return t;
 }
+static int textW(Font* f, const std::string& s) { return text(f, s, {255, 255, 255, 255}).w; }
+// y is the text baseline; align: 0 left, 1 centre, 2 right
+static void drawText(Font* f, const std::string& s, int x, int base, SDL_Color c, int maxW = 0, int align = 0, int alpha = 255) {
+  Tex t = text(f, s, c, maxW);
+  if (!t.t) return;
+  int dx = align == 1 ? x - t.w / 2 : (align == 2 ? x - t.w : x);
+  SDL_Rect d{dx, base - f->ascent - 1, t.w, t.h};
+  SDL_SetTextureAlphaMod(t.t, alpha);
+  SDL_RenderCopy(R, t.t, nullptr, &d);
+}
+static std::vector<std::string> wrapText(Font* f, const std::string& s, int maxW, int maxLines) {
+  std::vector<std::string> lines; std::string cur;
+  std::istringstream ss(s); std::string w;
+  while (ss >> w) {
+    std::string t = cur.empty() ? w : cur + " " + w;
+    if (textW(f, t) <= maxW || cur.empty()) cur = t; else { lines.push_back(cur); cur = w; }
+  }
+  if (!cur.empty()) lines.push_back(cur);
+  if ((int)lines.size() > maxLines) { lines.resize(maxLines); lines.back() += "\xE2\x80\xA6"; }
+  return lines;
+}
 
-static void fill(int x, int y, int w, int h, SDL_Color c, int alpha = 255) {
-  SDL_SetRenderDrawBlendMode(R, alpha < 255 ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
-  SDL_SetRenderDrawColor(R, c.r, c.g, c.b, alpha);
+static void fillA(int x, int y, int w, int h, SDL_Color c, int a = 255) {
+  if (w <= 0 || h <= 0) return;
+  SDL_SetRenderDrawBlendMode(R, a < 255 ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+  SDL_SetRenderDrawColor(R, c.r, c.g, c.b, a);
   SDL_Rect r{x, y, w, h}; SDL_RenderFillRect(R, &r);
 }
-static void drawText(Font* f, const std::string& s, int x, int y, SDL_Color c, int maxW = 0) {
-  Tex t = text(f, s, c, maxW);
-  if (t.t) { SDL_Rect d{x, y, t.w, t.h}; SDL_RenderCopy(R, t.t, nullptr, &d); }
+static std::map<int, SDL_Texture*> cornerTex;
+static SDL_Texture* corner(int r) {
+  auto it = cornerTex.find(r); if (it != cornerTex.end()) return it->second;
+  SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, 2 * r, 2 * r, 32, SDL_PIXELFORMAT_ARGB8888);
+  for (int y = 0; y < 2 * r; y++) for (int x = 0; x < 2 * r; x++) {
+    float d = hypotf(x + 0.5f - r, y + 0.5f - r); float a = std::max(0.f, std::min(1.f, r - d + 0.5f));
+    ((Uint32*)((Uint8*)s->pixels + y * s->pitch))[x] = ((Uint32)(a * 255) << 24) | 0xffffff;
+  }
+  SDL_Texture* t = SDL_CreateTextureFromSurface(R, s); SDL_FreeSurface(s);
+  SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+  return cornerTex[r] = t;
+}
+// rounded rectangle
+static void rr(int x, int y, int w, int h, int r, SDL_Color c, int a = 255) {
+  if (w <= 0 || h <= 0) return;
+  r = std::min(r, std::min(w, h) / 2);
+  if (r < 1) { fillA(x, y, w, h, c, a); return; }
+  SDL_Texture* t = corner(r); SDL_SetTextureColorMod(t, c.r, c.g, c.b); SDL_SetTextureAlphaMod(t, a);
+  SDL_Rect s1{0, 0, r, r}, s2{r, 0, r, r}, s3{0, r, r, r}, s4{r, r, r, r};
+  SDL_Rect d1{x, y, r, r}, d2{x + w - r, y, r, r}, d3{x, y + h - r, r, r}, d4{x + w - r, y + h - r, r, r};
+  SDL_RenderCopy(R, t, &s1, &d1); SDL_RenderCopy(R, t, &s2, &d2); SDL_RenderCopy(R, t, &s3, &d3); SDL_RenderCopy(R, t, &s4, &d4);
+  fillA(x + r, y, w - 2 * r, h, c, a); fillA(x, y + r, r, h - 2 * r, c, a); fillA(x + w - r, y + r, r, h - 2 * r, c, a);
+}
+static void shadow(int x, int y, int w, int h, int r, int strength = 14) {
+  for (int i = 1; i <= 7; i++) rr(x - i * 3, y - i * 2 + 12, w + i * 6, h + i * 6, r + i * 3, {0, 0, 0, 255}, strength);
+}
+static void icon(icons::Id id, int cx, int cy, int size, SDL_Color c, int a = 255) {
+  SDL_Texture* t = icons::get(R, id, size);
+  SDL_SetTextureColorMod(t, c.r, c.g, c.b); SDL_SetTextureAlphaMod(t, a);
+  SDL_Rect d{cx - size / 2, cy - size / 2, size, size}; SDL_RenderCopy(R, t, nullptr, &d);
 }
 
-// ---------------------------------------------------------------- covers
+// ---------------------------------------------------------------- covers (decoded on workers, uploaded on the main thread)
 
-static Pool pool(3);
+struct CoverData { SDL_Surface* sf = nullptr; SDL_Surface* tiny = nullptr; };
 static std::mutex coverMu;
-static std::map<std::string, SDL_Surface*> coverReady;    // decoded on a worker, turned into a texture on the main thread
+static std::map<std::string, CoverData> coverReady;
 static std::set<std::string> coverAsked;
 static std::map<std::string, Tex> coverTex;
 
-static void askCover(const std::string& id) {
-  if (id.empty() || coverAsked.count(id)) return;
-  coverAsked.insert(id);
-  pool.push([id] {
-    std::string body;
-    SDL_Surface* sf = nullptr;
-    if (httpGet(apiUrl("getCoverArt", "id=" + urlEnc(id) + "&size=360"), body)) {
-      SDL_RWops* rw = SDL_RWFromConstMem(body.data(), (int)body.size());
-      sf = IMG_Load_RW(rw, 1);
+static void roundCorners(SDL_Surface* s, float rad) {
+  for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++) {
+    float cx = x + 0.5f < rad ? rad : (x + 0.5f > s->w - rad ? s->w - rad : x + 0.5f);
+    float cy = y + 0.5f < rad ? rad : (y + 0.5f > s->h - rad ? s->h - rad : y + 0.5f);
+    float d = hypotf(x + 0.5f - cx, y + 0.5f - cy);
+    float a = std::max(0.f, std::min(1.f, rad - d + 0.5f));
+    if (a >= 1) continue;
+    Uint32* p = (Uint32*)((Uint8*)s->pixels + y * s->pitch) + x;
+    *p = (*p & 0x00ffffff) | ((Uint32)(((*p >> 24) * a)) << 24);
+  }
+}
+static std::string coverKey(const std::string& id, int size, bool round) { return id + "#" + std::to_string(size) + (round ? "c" : "r"); }
+static void askCover(const std::string& id, int size, bool circle) {
+  if (id.empty()) return;
+  std::string k = coverKey(id, size, circle);
+  if (coverAsked.count(k)) return;
+  coverAsked.insert(k);
+  pool.push([=] {
+    std::string body; CoverData cd;
+    if (httpGet(apiUrl("getCoverArt", "id=" + urlEnc(id) + "&size=" + std::to_string(size)), body)) {
+      SDL_Surface* raw = IMG_Load_RW(SDL_RWFromConstMem(body.data(), (int)body.size()), 1);
+      if (raw) {
+        SDL_Surface* s = SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_ARGB8888, 0); SDL_FreeSurface(raw);
+        if (s) {
+          if (size >= 500) {   // a tiny copy, stretched over the screen, becomes the blurred Now Playing background
+            cd.tiny = SDL_CreateRGBSurfaceWithFormat(0, 16, 9, 32, SDL_PIXELFORMAT_ARGB8888);
+            SDL_Rect sr{0, 0, s->w, s->h}; SDL_BlitScaled(s, &sr, cd.tiny, nullptr);
+          }
+          roundCorners(s, circle ? std::min(s->w, s->h) / 2.0f : std::min(s->w, s->h) * 0.06f);
+          cd.sf = s;
+        }
+      }
     }
     std::lock_guard<std::mutex> l(coverMu);
-    coverReady[id] = sf;                                     // null means: failed, do not retry
+    coverReady[k] = cd;
   });
 }
 static void pumpCovers() {
-  std::vector<std::pair<std::string, SDL_Surface*>> got;
-  {
-    std::lock_guard<std::mutex> l(coverMu);
-    int n = 0;
-    for (auto it = coverReady.begin(); it != coverReady.end() && n < 2;) { got.push_back(*it); it = coverReady.erase(it); n++; }
-  }
+  std::vector<std::pair<std::string, CoverData>> got;
+  { std::lock_guard<std::mutex> l(coverMu); int n = 0; for (auto it = coverReady.begin(); it != coverReady.end() && n < 2;) { got.push_back(*it); it = coverReady.erase(it); n++; } }
   for (auto& g : got) {
     Tex t;
-    if (g.second) { t.t = SDL_CreateTextureFromSurface(R, g.second); t.w = g.second->w; t.h = g.second->h; SDL_FreeSurface(g.second); }
+    if (g.second.sf) {
+      t.t = SDL_CreateTextureFromSurface(R, g.second.sf); t.w = g.second.sf->w; t.h = g.second.sf->h;
+      SDL_SetTextureBlendMode(t.t, SDL_BLENDMODE_BLEND); SDL_FreeSurface(g.second.sf);
+    }
+    if (g.second.tiny) { SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1"); t.blur = SDL_CreateTextureFromSurface(R, g.second.tiny); SDL_FreeSurface(g.second.tiny); }
     coverTex[g.first] = t;
   }
+  if (frameNo % 240 == 0 && coverTex.size() > 220) {   // forget covers that have not been on screen for a while
+    for (auto it = coverTex.begin(); it != coverTex.end();) {
+      if (frameNo - it->second.used > 300) { if (it->second.t) SDL_DestroyTexture(it->second.t); if (it->second.blur) SDL_DestroyTexture(it->second.blur); coverAsked.erase(it->first); it = coverTex.erase(it); } else ++it;
+    }
+  }
 }
-static Tex cover(const std::string& id) { askCover(id); auto it = coverTex.find(id); return it == coverTex.end() ? Tex{} : it->second; }
+static Tex* coverGet(const std::string& id, int size = 360, bool circle = false) {
+  if (id.empty()) return nullptr;
+  askCover(id, size, circle);
+  auto it = coverTex.find(coverKey(id, size, circle));
+  if (it == coverTex.end()) return nullptr;
+  it->second.used = frameNo; return &it->second;
+}
+static void drawCover(const std::string& id, int x, int y, int w, int h, int size = 360, bool circle = false, int r = 14) {
+  Tex* t = coverGet(id, size, circle);
+  if (t && t->t) { SDL_Rect d{x, y, w, h}; SDL_RenderCopy(R, t->t, nullptr, &d); }
+  else if (circle) rr(x, y, w, h, w / 2, {0, 0, 0, 255}, 22);
+  else rr(x, y, w, h, r, {0, 0, 0, 255}, 22);
+}
 
 // ---------------------------------------------------------------- player
 
 struct Player {
-  std::vector<Song> queue; int idx = -1;
-  Mix_Music* mus = nullptr; std::string data;                 // the whole track is in memory while it plays
-  bool loading = false, playing = false, paused = false;
+  std::vector<Song> queue, orig; int idx = -1;
+  Mix_Music* mus = nullptr; std::string data;
+  bool loading = false, playing = false, paused = false, shuffle = false; int repeat = 0;   // 0 off, 1 all, 2 one
   Uint32 startedAt = 0, pausedAt = 0, pausedTotal = 0;
-  std::string error;
-  std::mutex mu; std::string readyData; int readyFor = -1; std::string readyErr; bool haveReady = false; int token = 0;
+  std::string error; int token = 0;
+  std::mt19937 rng{std::random_device{}()};
 
+  const Song* cur() const { return idx >= 0 && idx < (int)queue.size() ? &queue[idx] : nullptr; }
   double elapsed() const {
     if (!playing) return 0;
     Uint32 now = paused ? pausedAt : SDL_GetTicks();
     return (now - startedAt - pausedTotal) / 1000.0;
   }
   void stopMusic() { if (mus) { Mix_HaltMusic(); Mix_FreeMusic(mus); mus = nullptr; } data.clear(); playing = paused = false; }
-  void play(const std::vector<Song>& q, int i) { queue = q; start(i); }
+  void play(const std::vector<Song>& q, int i, bool shuf = false) {
+    orig = q; queue = q; shuffle = false;
+    if (shuf) { setShuffle(true, i); i = 0; }
+    start(i);
+  }
+  void setShuffle(bool on, int keep = -1) {
+    if (on) {
+      if (keep < 0) keep = idx;
+      Song first = (keep >= 0 && keep < (int)queue.size()) ? queue[keep] : Song();
+      std::vector<Song> rest;
+      for (int i = 0; i < (int)queue.size(); i++) if (i != keep) rest.push_back(queue[i]);
+      std::shuffle(rest.begin(), rest.end(), rng);
+      queue.clear(); if (keep >= 0) queue.push_back(first);
+      for (auto& s : rest) queue.push_back(s);
+      if (idx >= 0) idx = 0;
+    } else if (shuffle) {
+      const Song* c = cur(); std::string id = c ? c->id : ""; queue = orig; idx = -1;
+      for (int i = 0; i < (int)queue.size(); i++) if (queue[i].id == id) idx = i;
+    }
+    shuffle = on;
+  }
   void start(int i) {
-    if (i < 0 || i >= (int)queue.size()) { stopMusic(); idx = -1; return; }
+    if (i < 0 || i >= (int)queue.size()) { stopMusic(); idx = -1; loading = false; return; }
     stopMusic(); idx = i; loading = true; error.clear();
     int my = ++token; std::string id = queue[i].id;
     pool.push([this, my, id] {
       std::string body; long code = 0;
       bool ok = httpGet(apiUrl("stream", "id=" + urlEnc(id) + "&format=mp3&maxBitRate=320"), body, &code);
-      std::lock_guard<std::mutex> l(mu);
-      if (my != token) return;                                // the user moved on
-      readyData = ok ? std::move(body) : ""; readyErr = ok ? "" : "Could not load the song (" + std::to_string(code) + ")"; haveReady = true;
+      postMain([this, my, ok, code, body = std::move(body)]() mutable {
+        if (my != token) return;
+        loading = false;
+        if (!ok) { error = "Could not load the song (" + std::to_string(code) + ")"; return; }
+        data = std::move(body);
+        mus = Mix_LoadMUS_RW(SDL_RWFromConstMem(data.data(), (int)data.size()), 0);
+        if (!mus) error = std::string("Cannot play this format: ") + Mix_GetError();
+        else if (Mix_PlayMusic(mus, 1) != 0) error = std::string("Audio error: ") + Mix_GetError();
+        else { playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; }
+      });
     });
   }
   void update() {
-    {
-      std::lock_guard<std::mutex> l(mu);
-      if (haveReady) {
-        haveReady = false; loading = false;
-        if (!readyErr.empty()) error = readyErr;
-        else {
-          data = std::move(readyData);
-          SDL_RWops* rw = SDL_RWFromConstMem(data.data(), (int)data.size());
-          mus = Mix_LoadMUS_RW(rw, 0);
-          if (!mus) error = std::string("Cannot play this format: ") + Mix_GetError();
-          else if (Mix_PlayMusic(mus, 1) != 0) error = std::string("Audio error: ") + Mix_GetError();
-          else { playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; }
-        }
-      }
+    if (playing && !paused && !Mix_PlayingMusic()) {
+      playing = false;
+      if (repeat == 2) start(idx);
+      else if (idx + 1 < (int)queue.size()) start(idx + 1);
+      else if (repeat == 1) start(0);
+      else { idx = idx; }
     }
-    if (playing && !paused && !Mix_PlayingMusic()) { int n = idx + 1; playing = false; start(n < (int)queue.size() ? n : -1); }
   }
   void toggle() {
     if (!playing) return;
     if (paused) { Mix_ResumeMusic(); pausedTotal += SDL_GetTicks() - pausedAt; paused = false; }
     else { Mix_PauseMusic(); pausedAt = SDL_GetTicks(); paused = true; }
   }
-  void next() { if (idx >= 0) start(idx + 1 < (int)queue.size() ? idx + 1 : -1); }
+  void next() { if (idx >= 0) start(idx + 1 < (int)queue.size() ? idx + 1 : (repeat == 1 ? 0 : -1)); }
   void prev() { if (idx >= 0) start(elapsed() > 4 ? idx : std::max(0, idx - 1)); }
+  void seekBy(double d) {
+    if (!playing || !mus) return;
+    double pos = std::max(0.0, elapsed() + d); const Song* c = cur(); if (c && c->duration && pos > c->duration - 1) pos = c->duration - 1;
+    if (Mix_SetMusicPosition(pos) == 0) {
+      Uint32 now = SDL_GetTicks(); pausedTotal = 0; startedAt = now - (Uint32)(pos * 1000); pausedAt = now;
+    }
+  }
 };
 static Player player;
 
-// ---------------------------------------------------------------- app state
+static void starSong(Song& s) {
+  s.starred = !s.starred; std::string id = s.id; bool on = s.starred;
+  pool.push([id, on] { std::string err; apiCall(on ? "star" : "unstar", "id=" + urlEnc(id), &err); });
+  for (auto& q : player.queue) if (q.id == s.id) q.starred = s.starred;
+}
 
-enum class Screen { Home, Album };
-static Screen screen = Screen::Home;
-static std::vector<Album> albums;
-static std::string status = "Loading…";
-static int sel = 0, cols = 6;
-static float scrollY = 0, scrollTarget = 0, selScale[512];
-static void initScale() { for (float& f : selScale) f = 1.0f; }
-static Album openAlbum; static std::vector<Song> songs; static int songSel = 0; static float songScroll = 0;
-static std::atomic<bool> albumsLoading{false};
-static std::mutex dataMu; static std::vector<Album> newAlbums; static std::vector<Song> newSongs; static bool gotAlbums = false, gotSongs = false; static std::string loadErr;
+// ---------------------------------------------------------------- UI state
 
-static const int CARD_W = 250, CARD_H = 330, GAP_X = 36, GAP_Y = 28, LEFT = 120, TOP = 150;
+enum Tab { T_LISTEN, T_NOW, T_LIB, T_FAV };
+static int tab = T_LISTEN, prevTab = T_LISTEN, navSel = 0;
+static bool inNav = false, quitReq = false;
+static std::string toast; static Uint32 toastUntil = 0;
+static void say(const std::string& s) { toast = s; toastUntil = SDL_GetTicks() + 2400; }
 
-static void loadAlbums() {
+struct Hit { SDL_Rect r; std::function<void()> f; };
+static std::vector<Hit> hits;
+static void addHit(int x, int y, int w, int h, std::function<void()> f) { hits.push_back({{x, y, w, h}, std::move(f)}); }
+
+// ---- Listen now
+struct Row { std::string title; std::shared_ptr<CardFeed> feed; float x = 0; };
+static std::vector<Row> rows; static int lr = 0, lc = 0; static float listenScroll = 0;
+
+// ---- Library and Favorites
+struct Section { std::string label, genre; char type; std::shared_ptr<CardFeed> cf; std::shared_ptr<SongFeed> sf; };
+struct LibView { bool fav = false; std::vector<Section> secs; int side = 0; bool grid = false; int sel = 0, col = 0; float scroll = 0, sideScroll = 0; };
+static LibView lib, fav;
+static void ensureSection(LibView& v, int i) {
+  Section& s = v.secs[i];
+  if (s.cf || s.sf) return;
+  switch (s.type) {
+    case 'a': s.cf = v.fav ? starredCards(false) : albumFeed("newest"); break;
+    case 'r': s.cf = v.fav ? starredCards(true) : artistFeed(); break;
+    case 's': s.sf = v.fav ? starredSongs() : songFeed(); break;
+    case 'p': s.cf = playlistFeed(); break;
+    case 'g': s.cf = albumFeed("byGenre", "&genre=" + urlEnc(s.genre)); break;
+  }
+  if (s.cf) feedMore(s.cf); if (s.sf) feedMore(s.sf);
+}
+static void loadGenres() {
   pool.push([] {
-    std::string err; J r = apiCall("getAlbumList2", "type=newest&size=60", &err);
-    std::lock_guard<std::mutex> l(dataMu);
-    if (!err.empty()) { loadErr = err; return; }
-    newAlbums.clear();
-    for (auto* a : r["albumList2"]["album"].list()) if (a->t == J::Obj) newAlbums.push_back(albumOf(*a));
-    gotAlbums = true;
-  });
-}
-static void loadSongs(const Album& al) {
-  std::string id = al.id;
-  pool.push([id] {
-    std::string err; J r = apiCall("getAlbum", "id=" + urlEnc(id), &err);
-    std::lock_guard<std::mutex> l(dataMu);
-    if (!err.empty()) { loadErr = err; return; }
-    newSongs.clear();
-    for (auto* s : r["album"]["song"].list()) if (s->t == J::Obj) newSongs.push_back(songOf(*s));
-    gotSongs = true;
+    std::string err; J r = apiCall("getGenres", "", &err); if (!err.empty()) return;
+    std::vector<std::string> g;
+    for (auto* x : r["genres"]["genre"].list()) { std::string n = (*x)["value"].str(); if (!n.empty() && (*x)["albumCount"].num() > 0) g.push_back(n); }
+    std::sort(g.begin(), g.end());
+    postMain([g] { for (auto& n : g) lib.secs.push_back({n, n, 'g', nullptr, nullptr}); });
   });
 }
 
-static void pumpData() {
-  std::lock_guard<std::mutex> l(dataMu);
-  if (gotAlbums) { albums = newAlbums; gotAlbums = false; status = albums.empty() ? "No albums on this server" : ""; }
-  if (gotSongs) { songs = newSongs; gotSongs = false; songSel = 0; songScroll = 0; }
-  if (!loadErr.empty()) { status = loadErr; loadErr.clear(); }
+// ---- pages (album, artist, playlist) opened on top of a tab
+struct Page { char kind = 'a'; Card card; std::vector<Song> songs; std::vector<Card> cards; bool loaded = false; int focus = 2, col = 0; float scroll = 0; std::string meta; std::vector<std::string> titleLines, subLines; int dur = 0; };
+static std::vector<Page> pages;
+
+static void openCard(const Card& c) {
+  Page p; p.kind = c.kind; p.card = c;
+  p.focus = c.kind == 'r' ? 0 : 2;
+  p.titleLines = wrapText(F(52, 2), c.title, 1000, 2);
+  pages.push_back(p);
+  std::string id = c.id; char kind = c.kind;
+  pool.push([id, kind] {
+    std::string err; Page res; res.loaded = true;
+    if (kind == 'a') {
+      J r = apiCall("getAlbum", "id=" + urlEnc(id), &err); if (!err.empty()) { postMain([err] { status = err; }); return; }
+      const J& a = r["album"];
+      for (auto* s : a["song"].list()) if (s->t == J::Obj) res.songs.push_back(songOf(*s));
+      res.card.sub = a["artist"].str();
+      std::string g = a["genre"].str(); int y = (int)a["year"].num();
+      res.meta = g + (g.size() && y ? " \xC2\xB7 " : "") + (y ? std::to_string(y) : "");
+      res.dur = (int)a["duration"].num();
+    } else if (kind == 'p') {
+      J r = apiCall("getPlaylist", "id=" + urlEnc(id), &err); if (!err.empty()) { postMain([err] { status = err; }); return; }
+      for (auto* s : r["playlist"]["entry"].list()) if (s->t == J::Obj) res.songs.push_back(songOf(*s));
+    } else {
+      J r = apiCall("getArtist", "id=" + urlEnc(id), &err); if (!err.empty()) { postMain([err] { status = err; }); return; }
+      for (auto* a : r["artist"]["album"].list()) if (a->t == J::Obj) res.cards.push_back(cardAlbum(*a));
+    }
+    postMain([id, res]() mutable {
+      for (auto& p : pages) if (p.card.id == id && !p.loaded) {
+        p.songs = res.songs; p.cards = res.cards; p.loaded = true; p.meta = res.meta; p.dur = res.dur;
+        if (!res.card.sub.empty()) p.card.sub = res.card.sub;
+        if (p.kind == 'a') { p.subLines = wrapText(F(40, 1), p.card.sub, 1000, 2); }
+        if (!p.dur) for (auto& s : p.songs) p.dur += s.duration;
+      }
+    });
+  });
 }
 
-static void openSel() {
-  if (sel < 0 || sel >= (int)albums.size()) return;
-  openAlbum = albums[sel]; songs.clear(); screen = Screen::Album; songSel = 0; songScroll = 0; loadSongs(openAlbum);
+// ---------------------------------------------------------------- drawing
+
+static SDL_Texture* bgTex = nullptr;
+static void makeBackground() {
+  if (bgTex) SDL_DestroyTexture(bgTex);
+  const int bw = 192, bh = 108;
+  SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, bw, bh, 32, SDL_PIXELFORMAT_ARGB8888);
+  for (int y = 0; y < bh; y++) for (int x = 0; x < bw; x++) {
+    float r = TH.base.r, g = TH.base.g, b = TH.base.b;
+    for (int i = TH.meshN - 1; i >= 0; i--) {
+      auto& m = TH.mesh[i];
+      float dx = (x + 0.5f) / bw - m.cx, dy = (y + 0.5f) / bh - m.cy;
+      float t = hypotf(dx / m.rx, dy / m.ry);
+      float a = t < 0.7f ? 1 - t / 0.7f : 0;
+      r += (m.c.r - r) * a; g += (m.c.g - g) * a; b += (m.c.b - b) * a;
+    }
+    ((Uint32*)((Uint8*)s->pixels + y * s->pitch))[x] = 0xff000000u | ((int)r << 16) | ((int)g << 8) | (int)b;
+  }
+  SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+  bgTex = SDL_CreateTextureFromSurface(R, s); SDL_FreeSurface(s);
 }
 
 static std::string mmss(double s) { int t = (int)s; char b[16]; snprintf(b, sizeof b, "%d:%02d", t / 60, t % 60); return b; }
 
-// ---------------------------------------------------------------- drawing
+static void focusRing(int x, int y, int w, int h, int r) { shadow(x, y, w, h, r); }
 
-static void drawBar() {
-  int y = H - 120;
-  fill(0, y, W, 120, {28, 28, 32, 255});
-  if (player.idx < 0) { drawText(fS, "Pick an album, press OK on a song", LEFT, y + 42, DIM); return; }
-  const Song& s = player.queue[player.idx];
-  Tex c = cover(s.cover);
-  if (c.t) { SDL_Rect d{LEFT, y + 14, 92, 92}; SDL_RenderCopy(R, c.t, nullptr, &d); } else fill(LEFT, y + 14, 92, 92, CARD);
-  drawText(fM, s.title, LEFT + 116, y + 18, FG, 900);
-  drawText(fS, player.loading ? "Loading…" : (player.error.empty() ? s.artist : player.error), LEFT + 116, y + 62, player.error.empty() ? DIM : ACC, 900);
-  double e = player.elapsed(); double d = s.duration > 0 ? s.duration : 1;
-  int bx = 1180, bw = 560;
-  fill(bx, y + 56, bw, 8, CARD);
-  fill(bx, y + 56, (int)(bw * std::min(1.0, e / d)), 8, ACC);
-  drawText(fS, mmss(e), bx, y + 70, DIM); drawText(fS, mmss(d), bx + bw - 60, y + 70, DIM);
-  drawText(fM, player.playing ? (player.paused ? "Paused" : "Playing") : "", bx, y + 14, FG);
+static void drawNav() {
+  static const char* labels[4] = {"Listen now", "Now Playing", "Library", "Favorites"};
+  Font* f = F(24, 1);
+  int tw[4], total = 0;
+  for (int i = 0; i < 4; i++) { tw[i] = textW(f, labels[i]) + 56; total += tw[i]; }
+  int iconsW = 2 * 64;
+  int pillW = total + iconsW + 14, px = (W - pillW) / 2, py = 24, ph = 68;
+  rr(px, py, pillW, ph, ph / 2, TH.pill, darkTheme ? 24 : 100);
+  int x = px + 6;
+  for (int i = 0; i < 4; i++) {
+    bool on = tab == i, foc = inNav && navSel == i;
+    if (on || foc) rr(x, py + 6, tw[i], ph - 12, (ph - 12) / 2, foc ? TH.focus : TH.pillSel, foc ? 255 : (darkTheme ? 0 : 26));
+    if (on && !foc && darkTheme) rr(x, py + 6, tw[i], ph - 12, (ph - 12) / 2, {255, 255, 255, 255}, 30);
+    drawText(f, labels[i], x + tw[i] / 2, py + 43, (on || foc) ? (foc ? TH.focusText : TH.fg) : TH.fg2, 0, 1);
+    int ii = i; addHit(x, py, tw[i], ph, [ii] { navSel = ii; inNav = true; });
+    x += tw[i];
+  }
+  for (int k = 0; k < 2; k++) {
+    bool foc = inNav && navSel == 4 + k;
+    if (foc) rr(x + 4, py + 6, 56, ph - 12, (ph - 12) / 2, TH.focus, 255);
+    icon(k ? icons::Sliders : icons::Search, x + 32, py + ph / 2, 30, foc ? TH.focusText : TH.fg2);
+    int kk = k; addHit(x, py, 64, ph, [kk] { navSel = 4 + kk; inNav = true; });
+    x += 64;
+  }
 }
 
-static void drawHome(float dt) {
-  int rowsH = CARD_H + GAP_Y;
-  int n = (int)albums.size();
-  int selRow = sel / cols;
-  float want = std::max(0, selRow * rowsH - 80);
-  scrollTarget = want;
-  scrollY += (scrollTarget - scrollY) * std::min(1.0f, dt * 12);
-  SDL_Rect clip{0, 100, W, H - 100 - 120}; SDL_RenderSetClipRect(R, &clip);
-  for (int i = 0; i < n; i++) {
+static void cardAt(const Card& c, int x, int y, int cover, bool focused, int titlePx, bool nameBelow = true) {
+  bool circle = c.kind == 'r';
+  int w = cover, h = cover, dx = x, dy = y;
+  if (focused) { int g = (int)(cover * 0.07f); dx -= g / 2; dy -= g / 2; w += g; h += g; shadow(dx, dy, w, h, circle ? w / 2 : 16, 9); }
+  drawCover(c.cover, dx, dy, w, h, 360, circle);
+  if (nameBelow) {
+    int tx = circle ? x + cover / 2 : x;
+    drawText(F(titlePx, 0), c.title, tx, y + cover + (titlePx > 21 ? 40 : 38), TH.fg, cover, circle ? 1 : 0);
+    drawText(F(titlePx - 2, 0), c.sub, tx, y + cover + (titlePx > 21 ? 65 : 63), TH.fg3, cover, circle ? 1 : 0);
+  }
+}
+
+static void drawListen(float dt) {
+  float want = lr == 0 ? 0 : lr * 441 - 20;
+  listenScroll += (want - listenScroll) * std::min(1.0f, dt * 12);
+  int sy = (int)listenScroll;
+  SDL_Rect clip{0, 100, W, H - 100}; SDL_RenderSetClipRect(R, &clip);
+  drawText(F(56, 2), "Listen now", 68, 188 - sy, TH.fg);
+  for (int r = 0; r < (int)rows.size(); r++) {
+    Row& row = rows[r];
+    int top = 310 + r * 441 - sy;
+    if (top > H || top + 340 < 100) continue;
+    drawText(F(30, 2), row.title, 68, top - 33, TH.fg);
+    float tx = r == lr ? -std::max(0, lc - 3) * 263.0f : 0;
+    row.x += (tx - row.x) * std::min(1.0f, dt * 12);
+    auto& items = row.feed->items;
+    for (int c = 0; c < (int)items.size(); c++) {
+      int x = 68 + c * 263 + (int)row.x;
+      if (x > W || x + 236 < -40) continue;
+      bool foc = !inNav && r == lr && c == lc;
+      if (foc) continue;
+      cardAt(items[c], x, top, 236, false, 22);
+      int rr_ = r, cc = c; addHit(x, top, 236, 236, [rr_, cc] { lr = rr_; lc = cc; inNav = false; });
+    }
+    if (r == lr && !items.empty() && lc < (int)items.size() && !inNav) { int x = 68 + lc * 263 + (int)row.x; cardAt(items[lc], x, top, 236, true, 22); }
+    if (r == lr && lc + 6 >= (int)items.size()) feedMore(row.feed);
+    if (items.empty() && !row.feed->loading && row.feed->done) drawText(F(24, 0), "Nothing here yet", 68, top + 60, TH.fg3);
+  }
+  SDL_RenderSetClipRect(R, nullptr);
+}
+
+static void drawSongRow(const Song& s, int x, int y, int w, int h, bool foc, int heartFocus, bool showAlbum, int num, bool playingNow) {
+  if (foc) { shadow(x, y, w, h, 18, 5); rr(x, y, w, h, 18, TH.focus); }
+  SDL_Color tc = foc ? TH.focusText : TH.fg, sc = foc ? SDL_Color{110, 110, 115, 255} : TH.fg2;
+  int cy = y + h / 2; int tx;
+  if (num >= 0) {
+    if (foc || playingNow) icon(icons::Play, x + 53 - (foc ? 11 : 0), cy, 22, playingNow && !foc ? SDL_Color{250, 36, 60, 255} : tc);
+    else drawText(F(22, 0), std::to_string(num), x + 65, cy + 8, TH.fg2, 0, 1);
+    tx = x + 117 - (foc ? 11 : 0);
+  } else {
+    drawCover(s.cover, x + 22, cy - 29, 58, 58, 120, false, 6);
+    tx = x + 102;
+  }
+  int right = x + w - (num >= 0 ? 55 : 48);
+  drawText(F(26, 0), s.title, tx, cy - 2, playingNow && !foc ? SDL_Color{250, 36, 60, 255} : tc, (showAlbum ? 520 : right - tx - 260));
+  drawText(F(21, 0), s.artist, tx, cy + 26, sc, showAlbum ? 520 : right - tx - 260);
+  if (showAlbum) drawText(F(24, 0), s.album, x + 674, cy + 8, TH.fg2, 450);
+  int hx = right - 4 - 62, dx = hx - 42;
+  drawText(F(24, 0), mmss(s.duration), dx, cy + 8, TH.fg2, 0, 2);
+  bool hf = foc && heartFocus == 1;
+  if (hf) rr(hx - 26, cy - 26, 52, 52, 14, {0, 0, 0, 255}, 22);
+  icon(s.starred ? icons::HeartFill : icons::Heart, hx, cy, 32, s.starred ? SDL_Color{250, 36, 60, 255} : sc);
+}
+
+static void drawGrid(std::vector<Card>& items, std::shared_ptr<CardFeed>& feed, int x0, int top, int cols, int pitchX, int pitchY, int cover, int selIdx, bool hasFocus, float& scroll, float dt, const std::string& title, int titleX, int minY, std::function<void(int)> hover) {
+  int selRow = selIdx / cols;
+  float want = std::max(0, selRow * pitchY - 90); if (selRow == 0) want = 0;
+  scroll += (want - scroll) * std::min(1.0f, dt * 12);
+  int sy = (int)scroll;
+  SDL_Rect clip{0, minY, W, H - minY}; SDL_RenderSetClipRect(R, &clip);
+  drawText(F(40, 2), title, titleX, top - 33 - sy, TH.fg);
+  int focIdx = -1;
+  for (int i = 0; i < (int)items.size(); i++) {
     int r = i / cols, c = i % cols;
-    int x = LEFT + c * (CARD_W + GAP_X), y = TOP + r * rowsH - (int)scrollY;
-    if (y > H || y + CARD_H < 100) continue;
-    float& sc = selScale[i % 512];
-    float tgt = (i == sel) ? 1.07f : 1.0f; sc += (tgt - sc) * std::min(1.0f, dt * 14);
-    int cw = (int)(CARD_W * sc), ch = (int)(CARD_W * sc);
-    int cx = x - (cw - CARD_W) / 2, cy = y - (ch - CARD_W) / 2;
-    Tex t = cover(albums[i].cover);
-    if (t.t) { SDL_Rect d{cx, cy, cw, ch}; SDL_RenderCopy(R, t.t, nullptr, &d); } else fill(cx, cy, cw, ch, CARD);
-    if (i == sel) { SDL_SetRenderDrawColor(R, ACC.r, ACC.g, ACC.b, 255); for (int k = 0; k < 3; k++) { SDL_Rect o{cx - k, cy - k, cw + 2 * k, ch + 2 * k}; SDL_RenderDrawRect(R, &o); } }
-    drawText(fS, albums[i].name, x, y + CARD_W + 14, FG, CARD_W);
-    drawText(fS, albums[i].artist, x, y + CARD_W + 46, DIM, CARD_W);
+    int x = x0 + c * pitchX, y = top + r * pitchY - sy;
+    if (y > H || y + pitchY < minY) continue;
+    if (hasFocus && i == selIdx) { focIdx = i; continue; }
+    cardAt(items[i], x, y, cover, false, 22);
+    int ii = i; addHit(x, y, cover, cover, [hover, ii] { hover(ii); });
+  }
+  if (focIdx >= 0) { int r = focIdx / cols, c = focIdx % cols; cardAt(items[focIdx], x0 + c * pitchX, top + r * pitchY - sy, cover, true, 22); }
+  if (selIdx + cols * 3 >= (int)items.size()) feedMore(feed);
+  if (items.empty() && feed->done) drawText(F(26, 0), "Nothing here yet", x0, top + 60 - sy, TH.fg3);
+  SDL_RenderSetClipRect(R, nullptr);
+}
+
+static void drawLibView(LibView& v, float dt) {
+  // sidebar
+  static const char* fixedLabels[] = {"Albums", "Artists", "Songs", "Playlists"};
+  (void)fixedLabels;
+  int n = (int)v.secs.size();
+  float wantS = std::max(0, v.side * 65 - 360); v.sideScroll += (wantS - v.sideScroll) * std::min(1.0f, dt * 12);
+  int ssy = (int)v.sideScroll;
+  SDL_Rect clip{0, 120, 470, H - 120}; SDL_RenderSetClipRect(R, &clip);
+  int fixedN = v.fav ? 3 : 4;
+  for (int i = 0; i < n; i++) {
+    int y = 176 + i * 65 - ssy + (i >= fixedN ? 64 : 0);
+    if (i == fixedN) drawText(F(20, 1), "GENRE", 90, y - 28, TH.fg3);
+    bool foc = i == v.side && !inNav;
+    if (foc && !v.grid) { shadow(68, y, 382, 62, 14, 8); rr(68, y, 382, 62, 14, TH.focus); }
+    else if (foc) rr(68, y, 382, 62, 14, {255, 255, 255, 255}, darkTheme ? 26 : 90);
+    drawText(F(26, 1), v.secs[i].label, 90, y + 40, (foc && !v.grid) ? TH.focusText : TH.fg, 340);
+    int ii = i; addHit(68, y, 382, 62, [&v, ii] { v.side = ii; v.grid = false; v.sel = 0; v.scroll = 0; inNav = false; ensureSection(v, ii); });
+  }
+  SDL_RenderSetClipRect(R, nullptr);
+  if (v.secs.empty()) return;
+  Section& s = v.secs[v.side]; ensureSection(v, v.side);
+  if (s.sf) {
+    auto& items = s.sf->items; int rowH = 96;
+    float want = std::max(0, v.sel * rowH - 380); if (v.sel < 4) want = 0;
+    v.scroll += (want - v.scroll) * std::min(1.0f, dt * 12); int sy = (int)v.scroll;
+    SDL_Rect c2{480, 110, W - 480, H - 110}; SDL_RenderSetClipRect(R, &c2);
+    drawText(F(40, 2), s.label, 500, 178 - sy, TH.fg);
+    for (int i = 0; i < (int)items.size(); i++) {
+      int y = 218 + i * rowH - sy; if (y > H || y + rowH < 100) continue;
+      bool foc = v.grid && !inNav && i == v.sel;
+      bool pn = player.cur() && player.cur()->id == items[i].id;
+      drawSongRow(items[i], 500, y, 1350, 92, foc, v.col, true, -1, pn);
+      int ii = i; addHit(500, y, 1350, 92, [&v, ii] { v.grid = true; v.sel = ii; v.col = 0; inNav = false; });
+    }
+    if (v.sel + 12 >= (int)items.size()) feedMore(s.sf);
+    if (items.empty() && s.sf->done) drawText(F(26, 0), "Nothing here yet", 500, 280, TH.fg3);
+    SDL_RenderSetClipRect(R, nullptr);
+  } else if (s.cf) {
+    bool isRound = s.type == 'r';
+    drawGrid(s.cf->items, s.cf, 500, 233, 5, 276, 359, 250, v.sel, v.grid && !inNav, v.scroll, dt, s.label, 500, 110,
+             [&v](int i) { v.grid = true; v.sel = i; inNav = false; });
+    (void)isRound;
+  }
+  if (!status.empty()) drawText(F(24, 0), status, 500, 1040, SDL_Color{250, 36, 60, 255}, W - 560);
+}
+
+static void btn(int x, int y, int w, int h, const std::string& label, icons::Id ic, bool foc) {
+  if (foc) { shadow(x, y, w, h, 16, 10); rr(x, y, w, h, 16, TH.focus); } else rr(x, y, w, h, 16, TH.btn, darkTheme ? 70 : 60);
+  SDL_Color c = foc ? TH.focusText : TH.fg;
+  int tw = textW(F(26, 1), label); int total = 26 + 14 + tw; int sx = x + (w - total) / 2;
+  icon(ic, sx + 13, y + h / 2, 26, c); drawText(F(26, 1), label, sx + 40, y + h / 2 + 9, c);
+}
+
+static void drawPage(Page& p, float dt) {
+  if (p.kind == 'r') {
+    int cols = 6;
+    SDL_Rect clip{0, 100, W, H - 100}; SDL_RenderSetClipRect(R, &clip);
+    float want = p.focus >= cols ? (p.focus / cols) * 359 - 40 : 0; p.scroll += (want - p.scroll) * std::min(1.0f, dt * 12); int sy = (int)p.scroll;
+    drawCover(p.card.cover, 68, 150 - sy, 220, 220, 360, true);
+    drawText(F(56, 2), p.card.title, 330, 250 - sy, TH.fg, 1400);
+    drawText(F(28, 0), p.card.sub, 330, 300 - sy, TH.fg2);
+    drawText(F(30, 2), "Albums", 68, 450 - sy, TH.fg);
+    for (int i = 0; i < (int)p.cards.size(); i++) {
+      int x = 68 + (i % cols) * 276, y = 480 + (i / cols) * 359 - sy;
+      if (y > H || y + 359 < 100) continue;
+      bool foc = !inNav && i == p.focus;
+      cardAt(p.cards[i], x, y, 250, foc, 22);
+      int ii = i; addHit(x, y, 250, 250, [&p, ii] { p.focus = ii; inNav = false; });
+    }
+    if (!p.loaded) drawText(F(26, 0), "Loading\xE2\x80\xA6", 68, 520, TH.fg3);
+    SDL_RenderSetClipRect(R, nullptr);
+    return;
+  }
+  // album or playlist
+  drawCover(p.card.cover, 68, 154, 615, 615, 640, false, 14);
+  int rowH = 95, top0 = 590;
+  float want = 0; (void)top0;
+  int sy = (int)p.scroll;
+  SDL_Rect clip{700, 110, W - 700, H - 110}; SDL_RenderSetClipRect(R, &clip);
+  int x = 758, base = 192 - sy;
+  for (size_t i = 0; i < p.titleLines.size(); i++) { drawText(F(52, 2), p.titleLines[i], x, base, TH.fg, 1020); if (i + 1 < p.titleLines.size()) base += 58; }
+  if (p.kind == 'a') {
+    auto lines = wrapText(F(40, 1), p.card.sub, 1000, 2);
+    base += 62;
+    for (size_t i = 0; i < lines.size(); i++) { drawText(F(40, 1), lines[i], x, base, TH.fg3, 1020); if (i + 1 < lines.size()) base += 52; }
+  } else base += 20;
+  int metaY = base + 48;
+  if (p.kind == 'p') { drawText(F(30, 1), std::to_string(p.songs.size()) + " songs", x, metaY, TH.fg2); metaY += 40; }
+  if (!p.meta.empty()) { drawText(F(25, 0), p.meta, x, metaY, TH.fg2); metaY += 40; }
+  if (p.loaded) { int mins = std::max(1, (p.dur + 30) / 60); drawText(F(25, 0), std::to_string(p.songs.size()) + (p.songs.size() == 1 ? " song, " : " songs, ") + std::to_string(mins) + " minutes", x, metaY, TH.fg2); metaY += 40; }
+  else { drawText(F(25, 0), "Loading\xE2\x80\xA6", x, metaY, TH.fg2); metaY += 40; }
+  int by = metaY - 7;
+  btn(758, by, 158, 67, "Play", icons::Play, !inNav && p.focus == 0);
+  btn(939, by, 191, 67, "Shuffle", icons::Shuffle, !inNav && p.focus == 1);
+  addHit(758, by, 158, 67, [&p] { p.focus = 0; inNav = false; }); addHit(939, by, 191, 67, [&p] { p.focus = 1; inNav = false; });
+  int listTop = by + 90;
+  if (p.focus >= 2) { int need = listTop + (p.focus - 2 + 1) * rowH + sy - 1000; want = std::max(0, need); }
+  p.scroll += (want - p.scroll) * std::min(1.0f, dt * 12);
+  for (int i = 0; i < (int)p.songs.size(); i++) {
+    int ry = listTop + i * rowH; if (ry > H || ry + rowH < 100) continue;
+    bool foc = !inNav && p.focus == 2 + i;
+    bool pn = player.cur() && player.cur()->id == p.songs[i].id;
+    drawSongRow(p.songs[i], 745, ry, 1098, 94, foc, p.col, p.kind == 'p', p.kind == 'a' ? (p.songs[i].track ? p.songs[i].track : i + 1) : -1, pn);
+    int ii = i; addHit(745, ry, 1098, 94, [&p, ii] { p.focus = 2 + ii; p.col = 0; inNav = false; });
   }
   SDL_RenderSetClipRect(R, nullptr);
 }
 
-static void drawAlbum(float dt) {
-  Tex t = cover(openAlbum.cover);
-  if (t.t) { SDL_Rect d{LEFT, 150, 420, 420}; SDL_RenderCopy(R, t.t, nullptr, &d); } else fill(LEFT, 150, 420, 420, CARD);
-  drawText(fL, openAlbum.name, LEFT, 600, FG, 420);
-  drawText(fM, openAlbum.artist, LEFT, 650, DIM, 420);
-  if (openAlbum.year) drawText(fS, std::to_string(openAlbum.year), LEFT, 696, DIM);
-  int rowH = 76, x0 = 620, listH = H - 150 - 120 - 10;
-  float want = std::max(0, songSel * rowH - listH / 2 + rowH);
-  if (songSel * rowH < listH / 2) want = 0;
-  songScroll += (want - songScroll) * std::min(1.0f, dt * 12);
-  SDL_Rect clip{0, 130, W, H - 130 - 120}; SDL_RenderSetClipRect(R, &clip);
-  for (size_t i = 0; i < songs.size(); i++) {
-    int y = 150 + (int)i * rowH - (int)songScroll;
-    if (y > H || y + rowH < 100) continue;
-    bool cur = player.idx >= 0 && player.idx < (int)player.queue.size() && player.queue[player.idx].id == songs[i].id;
-    if ((int)i == songSel) fill(x0 - 16, y, W - x0 - LEFT + 16, rowH - 8, CARD);
-    drawText(fM, songs[i].track ? std::to_string(songs[i].track) : "", x0, y + 14, DIM);
-    drawText(fM, songs[i].title, x0 + 70, y + 14, cur ? ACC : FG, 760);
-    drawText(fS, mmss(songs[i].duration), W - LEFT - 70, y + 20, DIM);
+static float npBar = 0;
+static int npRow = 1, npCol = 2;
+static void drawNow(float dt) {
+  const Song* s = player.cur();
+  fillA(0, 0, W, H, {40, 40, 44, 255});
+  Tex* c = s ? coverGet(s->cover, 640) : nullptr;
+  if (c && c->blur) { SDL_Rect d{-40, -40, W + 80, H + 80}; SDL_RenderCopy(R, c->blur, nullptr, &d); }
+  fillA(0, 0, W, H, {0, 0, 0, 255}, 96);
+  SDL_Color white{255, 255, 255, 255};
+  icon(icons::ChevDown, 56, 56, 34, white);
+  addHit(20, 20, 80, 80, [] { npRow = -1; });
+  if (!s) { drawText(F(36, 1), "Nothing is playing", W / 2, H / 2, white, 0, 1, 200); return; }
+  shadow(338, 265, 584, 584, 20, 18);
+  drawCover(s->cover, 338, 265, 584, 584, 640, false, 20);
+  drawText(F(44, 2), s->title, 998, 396, white, 760);
+  drawText(F(32, 0), s->artist, 998, 442, white, 760, 0, 190);
+  drawText(F(26, 0), s->album, 998, 479, white, 760, 0, 140);
+  double e = player.elapsed(); double d = s->duration > 0 ? s->duration : 1;
+  drawText(F(22, 0), mmss(e), 998, 520, white, 0, 0, 200); drawText(F(22, 0), mmss(d), 1748, 520, white, 0, 2, 200);
+  int bx = 1053, bw = 640, by = 506;
+  bool barFoc = npRow == 0;
+  int bh = barFoc ? 18 : 14; rr(bx, by + 7 - bh / 2, bw, bh, bh / 2, white, 80);
+  int fw = (int)(bw * std::min(1.0, e / d)); if (fw > 0) rr(bx, by + 7 - bh / 2, std::max(fw, bh), bh, bh / 2, white, 255);
+  addHit(bx, by - 14, bw, 40, [] { npRow = 0; });
+  // controls
+  struct B { icons::Id id; int x, size; bool on; };
+  B bs[5] = {{icons::Shuffle, 1028, 38, player.shuffle}, {icons::Prev, 1174, 62, false}, {player.paused || !player.playing ? icons::Play : icons::Pause, 1347, 62, false},
+             {icons::Next, 1521, 62, false}, {icons::Repeat, 1669, 38, player.repeat != 0}};
+  for (int i = 0; i < 5; i++) {
+    bool foc = npRow == 1 && npCol == i;
+    if (i == 2) rr(1291, 560, 113, 113, 26, white, foc ? 90 : 60);
+    else if (foc) rr(bs[i].x - 48, 616 - 48, 96, 96, 24, white, 60);
+    icon(bs[i].id, bs[i].x, 616, bs[i].size, white, bs[i].on || i == 1 || i == 2 || i == 3 ? 255 : 190);
+    if (bs[i].on) fillA(bs[i].x - 4, 616 + bs[i].size / 2 + 8, 8, 3, white, 255);
+    if (i == 4 && player.repeat == 2) drawText(F(14, 2), "1", bs[i].x, 620, white, 0, 1);
+    int ii = i; addHit(bs[i].x - 48, 568, 96, 96, [ii] { npRow = 1; npCol = ii; });
   }
-  SDL_RenderSetClipRect(R, nullptr);
-  if (songs.empty() && status.empty()) drawText(fM, "Loading…", x0, 170, DIM);
+  bool hf = npRow == 2;
+  if (hf) rr(1027 - 36, 727 - 36, 72, 72, 20, white, 60);
+  icon(s->starred ? icons::HeartFill : icons::Heart, 1027, 727, 38, s->starred ? SDL_Color{255, 90, 110, 255} : white);
+  addHit(990, 690, 74, 74, [] { npRow = 2; });
+  if (player.loading) drawText(F(24, 0), "Loading\xE2\x80\xA6", 998, 790, white, 0, 0, 180);
+  if (!player.error.empty()) drawText(F(24, 0), player.error, 998, 790, {255, 140, 150, 255}, 760);
 }
 
 // ---------------------------------------------------------------- input
 
-static std::string lastKey;
 enum class Cmd { None, Left, Right, Up, Down, Ok, Back, PlayPause, Next, Prev };
-
+static std::string lastKey;
 static Cmd cmdOf(const SDL_Keysym& k) {
   lastKey = std::string(SDL_GetKeyName(k.sym)) + " (" + std::to_string((int)k.sym) + ")";
   switch (k.sym) {
@@ -462,41 +820,141 @@ static Cmd cmdOf(const SDL_Keysym& k) {
   return Cmd::None;
 }
 
-static bool quit = false;
+static void setTab(int t) {
+  if (t == T_NOW && tab != T_NOW) prevTab = tab;
+  tab = t; if (t == T_NOW) { npRow = 1; npCol = 2; }
+  if (t == T_LIB) ensureSection(lib, lib.side);
+  if (t == T_FAV) ensureSection(fav, fav.side);
+}
+
+static void navCmd(Cmd c) {
+  switch (c) {
+    case Cmd::Left: if (navSel > 0) { navSel--; if (navSel < 4) { pages.clear(); setTab(navSel); } } break;
+    case Cmd::Right: if (navSel < 5) { navSel++; if (navSel < 4) { pages.clear(); setTab(navSel); } } break;
+    case Cmd::Down: case Cmd::Ok:
+      if (c == Cmd::Ok && navSel >= 4) { say(navSel == 4 ? "Search is coming soon" : "Settings are coming soon"); break; }
+      if (c == Cmd::Ok && navSel < 4) { pages.clear(); setTab(navSel); }
+      inNav = false; break;
+    case Cmd::Back: if (!pages.empty()) pages.pop_back(); else quitReq = true; break;
+    default: break;
+  }
+}
+
+static void playFromPage(Page& p, bool shuf) { if (!p.songs.empty()) player.play(p.songs, shuf ? (int)(player.rng() % p.songs.size()) : 0, shuf); }
+
+static void pageCmd(Page& p, Cmd c) {
+  if (p.kind == 'r') {
+    int cols = 6, n = (int)p.cards.size();
+    switch (c) {
+      case Cmd::Left: if (p.focus % cols) p.focus--; break;
+      case Cmd::Right: if (p.focus % cols < cols - 1 && p.focus + 1 < n) p.focus++; break;
+      case Cmd::Up: if (p.focus >= cols) p.focus -= cols; else inNav = true; break;
+      case Cmd::Down: if (p.focus + cols < n) p.focus += cols; break;
+      case Cmd::Ok: if (p.focus < n) openCard(p.cards[p.focus]); break;
+      case Cmd::Back: pages.pop_back(); break;
+      default: break;
+    }
+    return;
+  }
+  int n = (int)p.songs.size();
+  switch (c) {
+    case Cmd::Up: if (p.focus >= 3) p.focus--; else if (p.focus == 2) p.focus = 0; else inNav = true; p.col = 0; break;
+    case Cmd::Down: if (p.focus < 2 && n) p.focus = 2; else if (p.focus >= 2 && p.focus - 2 + 1 < n) p.focus++; p.col = 0; break;
+    case Cmd::Left: if (p.focus == 1) p.focus = 0; else if (p.focus >= 2 && p.col > 0) p.col--; else if (p.focus >= 2) {} break;
+    case Cmd::Right: if (p.focus == 0) p.focus = 1; else if (p.focus >= 2 && p.col < 1) p.col++; break;
+    case Cmd::Ok:
+      if (p.focus == 0) playFromPage(p, false);
+      else if (p.focus == 1) playFromPage(p, true);
+      else if (p.focus >= 2 && p.focus - 2 < n) { if (p.col == 1) starSong(p.songs[p.focus - 2]); else player.play(p.songs, p.focus - 2); }
+      break;
+    case Cmd::Back: pages.pop_back(); break;
+    default: break;
+  }
+}
+
+static void libCmd(LibView& v, Cmd c) {
+  if (v.secs.empty()) { if (c == Cmd::Up) inNav = true; if (c == Cmd::Back) inNav = true; return; }
+  Section& s = v.secs[v.side];
+  int n = s.sf ? (int)s.sf->items.size() : (s.cf ? (int)s.cf->items.size() : 0);
+  if (!v.grid) {
+    switch (c) {
+      case Cmd::Up: if (v.side > 0) { v.side--; v.sel = 0; v.scroll = 0; ensureSection(v, v.side); } else inNav = true; break;
+      case Cmd::Down: if (v.side + 1 < (int)v.secs.size()) { v.side++; v.sel = 0; v.scroll = 0; ensureSection(v, v.side); } break;
+      case Cmd::Right: case Cmd::Ok: if (n) { v.grid = true; v.col = 0; } break;
+      case Cmd::Back: inNav = true; break;
+      default: break;
+    }
+    return;
+  }
+  if (s.sf) {
+    switch (c) {
+      case Cmd::Up: if (v.sel > 0) v.sel--; else inNav = true; v.col = 0; break;
+      case Cmd::Down: if (v.sel + 1 < n) v.sel++; v.col = 0; break;
+      case Cmd::Left: if (v.col > 0) v.col--; else v.grid = false; break;
+      case Cmd::Right: if (v.col < 1) v.col++; break;
+      case Cmd::Ok: if (v.sel < n) { if (v.col == 1) starSong(s.sf->items[v.sel]); else player.play(std::vector<Song>(s.sf->items.begin() + v.sel, s.sf->items.end()), 0); } break;
+      case Cmd::Back: v.grid = false; break;
+      default: break;
+    }
+    return;
+  }
+  int cols = 5;
+  switch (c) {
+    case Cmd::Left: if (v.sel % cols) v.sel--; else v.grid = false; break;
+    case Cmd::Right: if (v.sel % cols < cols - 1 && v.sel + 1 < n) v.sel++; break;
+    case Cmd::Up: if (v.sel >= cols) v.sel -= cols; else inNav = true; break;
+    case Cmd::Down: if (v.sel + cols < n) v.sel += cols; else if (v.sel / cols < (n - 1) / cols) v.sel = n - 1; break;
+    case Cmd::Ok: if (v.sel < n) openCard(s.cf->items[v.sel]); break;
+    case Cmd::Back: v.grid = false; break;
+    default: break;
+  }
+}
+
+static void listenCmd(Cmd c) {
+  if (rows.empty()) { if (c == Cmd::Up || c == Cmd::Back) inNav = true; return; }
+  auto& items = rows[lr].feed->items; int n = (int)items.size();
+  switch (c) {
+    case Cmd::Left: if (lc > 0) lc--; break;
+    case Cmd::Right: if (lc + 1 < n) lc++; break;
+    case Cmd::Up: if (lr > 0) { lr--; lc = std::min(lc, std::max(0, (int)rows[lr].feed->items.size() - 1)); } else inNav = true; break;
+    case Cmd::Down: if (lr + 1 < (int)rows.size()) { lr++; lc = std::min(lc, std::max(0, (int)rows[lr].feed->items.size() - 1)); } break;
+    case Cmd::Ok: if (lc < n) openCard(items[lc]); break;
+    case Cmd::Back: inNav = true; break;
+    default: break;
+  }
+}
+
+static void nowCmd(Cmd c) {
+  const Song* s = player.cur();
+  switch (c) {
+    case Cmd::Back: tab = prevTab; inNav = false; break;
+    case Cmd::Up: if (npRow > 0) npRow--; if (npRow < 0) npRow = 0; break;
+    case Cmd::Down: if (npRow < 2) npRow++; break;
+    case Cmd::Left:
+      if (npRow == 0) player.seekBy(-10); else if (npRow == 1 && npCol > 0) npCol--; break;
+    case Cmd::Right:
+      if (npRow == 0) player.seekBy(10); else if (npRow == 1 && npCol < 4) npCol++; break;
+    case Cmd::Ok:
+      if (npRow == -1) { tab = prevTab; inNav = false; }
+      else if (npRow == 0) player.toggle();
+      else if (npRow == 1) {
+        if (npCol == 0) { player.setShuffle(!player.shuffle); }
+        else if (npCol == 1) player.prev(); else if (npCol == 2) player.toggle(); else if (npCol == 3) player.next();
+        else player.repeat = (player.repeat + 1) % 3;
+      } else if (npRow == 2 && s) { if (player.idx >= 0) starSong(player.queue[player.idx]); }
+      break;
+    default: break;
+  }
+}
+
 static void doCmd(Cmd c) {
   if (c == Cmd::PlayPause) { player.toggle(); return; }
   if (c == Cmd::Next) { player.next(); return; }
   if (c == Cmd::Prev) { player.prev(); return; }
-  int n = (int)albums.size();
-  if (screen == Screen::Home) {
-    if (n == 0) return;
-    switch (c) {
-      case Cmd::Left: if (sel % cols) sel--; break;
-      case Cmd::Right: if (sel % cols < cols - 1 && sel + 1 < n) sel++; break;
-      case Cmd::Up: if (sel >= cols) sel -= cols; break;
-      case Cmd::Down: if (sel + cols < n) sel += cols; else if (sel / cols < (n - 1) / cols) sel = n - 1; break;
-      case Cmd::Ok: openSel(); break;
-      default: break;
-    }
-  } else {
-    switch (c) {
-      case Cmd::Up: if (songSel > 0) songSel--; break;
-      case Cmd::Down: if (songSel + 1 < (int)songs.size()) songSel++; break;
-      case Cmd::Ok: if (!songs.empty()) player.play(songs, songSel); break;
-      case Cmd::Back: case Cmd::Left: screen = Screen::Home; break;
-      default: break;
-    }
-  }
-}
-
-static int homeIndexAt(int mx, int my) {
-  int rowsH = CARD_H + GAP_Y;
-  for (int i = 0; i < (int)albums.size(); i++) {
-    int r = i / cols, c = i % cols;
-    int x = LEFT + c * (CARD_W + GAP_X), y = TOP + r * rowsH - (int)scrollY;
-    if (mx >= x && mx < x + CARD_W && my >= y && my < y + CARD_H && my > 100 && my < H - 120) return i;
-  }
-  return -1;
+  if (tab == T_NOW) { nowCmd(c); return; }
+  if (inNav) { navCmd(c); return; }
+  if (!pages.empty()) { pageCmd(pages.back(), c); return; }
+  if (tab == T_LISTEN) listenCmd(c); else libCmd(tab == T_LIB ? lib : fav, c);
 }
 
 // ---------------------------------------------------------------- main
@@ -510,14 +968,16 @@ static bool savePng(const char* path) {
   return ok;
 }
 
-static Font* openFont(int px) {
-  std::vector<std::string> paths;
-  if (const char* e = getenv("COUCHTUNES_FONT")) paths.push_back(e);
-  paths.push_back("appfont.ttf");
-  if (const char* b = SDL_GetBasePath()) paths.push_back(std::string(b) + "appfont.ttf");
-  paths.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-  for (auto& p : paths) if (Font* f = fontOpen(p, px)) return f;
-  return nullptr;
+static void setupViews() {
+  rows.clear();
+  rows.push_back({"Recently played", albumFeed("recent", "", 30)});
+  rows.push_back({"Recently added", albumFeed("newest", "", 30)});
+  rows.push_back({"Most played", albumFeed("frequent", "", 30)});
+  rows.push_back({"Random picks", albumFeed("random", "", 30)});
+  for (auto& r : rows) feedMore(r.feed);
+  lib.secs = {{"Albums", "", 'a', nullptr, nullptr}, {"Artists", "", 'r', nullptr, nullptr}, {"Songs", "", 's', nullptr, nullptr}, {"Playlists", "", 'p', nullptr, nullptr}};
+  fav.fav = true; fav.secs = {{"Albums", "", 'a', nullptr, nullptr}, {"Artists", "", 'r', nullptr, nullptr}, {"Songs", "", 's', nullptr, nullptr}};
+  loadGenres();
 }
 
 int main(int argc, char** argv) {
@@ -528,7 +988,6 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--script") && i + 1 < argc) script = argv[++i];
     else if (!strcmp(argv[i], "--frames") && i + 1 < argc) shotFrames = atoi(argv[++i]);
   }
-  initScale();
   curl_global_init(CURL_GLOBAL_DEFAULT);
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
   IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG | IMG_INIT_WEBP);
@@ -537,86 +996,98 @@ int main(int argc, char** argv) {
   bool audioOk = Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) == 0;
 
   SDL_Window* win;
-  if (shot) win = SDL_CreateWindow("Couchtunes native", 0, 0, W, H, 0);
+  if (shot) win = SDL_CreateWindow("Couchtunes", 0, 0, W, H, 0);
   else {
     SDL_DisplayMode m; int w = W, h = H;
     if (SDL_GetDesktopDisplayMode(0, &m) == 0 && m.w > 0) { w = m.w; h = m.h; }
-    // webOS: SDL_WINDOW_FULLSCREEN, not the desktop variant, which older TVs do not support
-    win = SDL_CreateWindow("Couchtunes native", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, w, h, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI);
+    win = SDL_CreateWindow("Couchtunes", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, w, h, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI);
   }
   if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
   R = SDL_CreateRenderer(win, -1, shot ? SDL_RENDERER_SOFTWARE : (SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC));
   if (!R) R = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
   SDL_RenderSetLogicalSize(R, W, H);
-  fS = openFont(26); fM = openFont(32); fL = openFont(44); fXL = openFont(60);
-  if (!fS || !fM || !fL) { fprintf(stderr, "no font found\n"); return 1; }
+
+  {  // fonts live next to the binary
+    std::vector<std::string> dirs;
+    if (const char* e = getenv("COUCHTUNES_FONTS")) dirs.push_back(std::string(e) + "/");
+    dirs.push_back("");
+    if (const char* b = SDL_GetBasePath()) dirs.push_back(b);
+    dirs.push_back("assets/"); dirs.push_back("native/assets/");
+    for (auto& d : dirs) { FT_Face f; if (!FT_New_Face(g_ft, (d + "Inter-Regular.ttf").c_str(), 0, &f)) { FT_Done_Face(f); fontDir = d; break; } }
+    if (!F(26, 0)) { fprintf(stderr, "fonts not found\n"); return 1; }
+  }
 
   bool haveCfg = loadConfig(cfgArg);
-  if (haveCfg) { status = "Loading…"; loadAlbums(); } else status = cfgError;
+  darkTheme = cfg.theme == "dark"; setTheme(darkTheme); makeBackground();
+  if (haveCfg) setupViews(); else status = cfgError;
 
   std::vector<std::string> steps;
   if (script) { std::stringstream ss(script); std::string t; while (std::getline(ss, t, ',')) steps.push_back(t); }
-  size_t stepAt = 0; int frame = 0, lastStepFrame = 0;
+  size_t stepAt = 0; int lastStepFrame = 0;
 
-  Uint32 last = SDL_GetTicks(), fpsT = last; int fpsN = 0, fps = 0;
-  while (!quit) {
+  Uint32 last = SDL_GetTicks(), fpsT = last; int fpsN = 0, fps = 0; int mouseX = -1, mouseY = -1;
+  while (!quitReq) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_QUIT) quit = true;
+      if (e.type == SDL_QUIT) quitReq = true;
       else if (e.type == SDL_KEYDOWN) {
         Cmd c = cmdOf(e.key.keysym);
-        if (c == Cmd::Back && screen == Screen::Home) { if (e.key.keysym.sym == SDLK_ESCAPE) quit = true; }
+        if (c == Cmd::Back && e.key.keysym.sym == SDLK_ESCAPE && inNav && pages.empty() && tab != T_NOW) quitReq = true;
         else doCmd(c);
-      }
-      if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) {
-        int px, py; SDL_GetMouseState(&px, &py);
-        float lx, ly; SDL_RenderWindowToLogical(R, px, py, &lx, &ly);
-        if (screen == Screen::Home) {
-          int i = homeIndexAt((int)lx, (int)ly);
-          if (i >= 0) { sel = i; if (e.type == SDL_MOUSEBUTTONDOWN) openSel(); }
-        } else if (e.type == SDL_MOUSEBUTTONDOWN) {
-          int rowH = 76; int i = (int)((ly - 150 + songScroll) / rowH);
-          if (lx > 600 && i >= 0 && i < (int)songs.size()) { songSel = i; player.play(songs, i); }
-          else if (lx < 560) screen = Screen::Home;
+      } else if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) {
+        float lx, ly; SDL_RenderWindowToLogical(R, e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x, e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y, &lx, &ly);
+        bool moved = (int)lx != mouseX || (int)ly != mouseY; mouseX = (int)lx; mouseY = (int)ly;
+        if (e.type == SDL_MOUSEBUTTONDOWN || moved) {
+          for (int i = (int)hits.size() - 1; i >= 0; i--) {
+            auto& h = hits[i]; SDL_Point p{mouseX, mouseY};
+            if (SDL_PointInRect(&p, &h.r)) { auto f = h.f; f(); if (e.type == SDL_MOUSEBUTTONDOWN) { if (tab == T_NOW && npRow == -1) doCmd(Cmd::Ok); else doCmd(Cmd::Ok); } break; }
+          }
         }
       } else if (e.type == SDL_MOUSEWHEEL) {
-        if (screen == Screen::Home) { for (int k = 0; k < 2; k++) doCmd(e.wheel.y > 0 ? Cmd::Up : Cmd::Down); }
-        else doCmd(e.wheel.y > 0 ? Cmd::Up : Cmd::Down);
+        for (int k = 0; k < 2; k++) doCmd(e.wheel.y > 0 ? Cmd::Up : Cmd::Down);
       }
     }
-    if (script && stepAt < steps.size() && frame - lastStepFrame > 25 && (screen == Screen::Album ? !songs.empty() : !albums.empty())) {
-      const std::string& s = steps[stepAt++]; lastStepFrame = frame;
+    if (script && stepAt < steps.size() && frameNo - lastStepFrame > 25) {
+      const std::string& s = steps[stepAt++]; lastStepFrame = frameNo;
       if (s == "R") doCmd(Cmd::Right); else if (s == "L") doCmd(Cmd::Left); else if (s == "U") doCmd(Cmd::Up); else if (s == "D") doCmd(Cmd::Down);
       else if (s == "OK") doCmd(Cmd::Ok); else if (s == "B") doCmd(Cmd::Back);
+      else if (s.rfind("TAB", 0) == 0) { pages.clear(); setTab(atoi(s.c_str() + 3)); navSel = tab; inNav = false; }
+      else if (s == "NAV") inNav = true;
+      else if (s == "DARK") { darkTheme = !darkTheme; setTheme(darkTheme); makeBackground(); }
     }
     Uint32 now = SDL_GetTicks(); float dt = (now - last) / 1000.0f; last = now; if (dt > 0.1f) dt = 0.1f;
     fpsN++; if (now - fpsT >= 1000) { fps = fpsN; fpsN = 0; fpsT = now; }
-    pumpData(); pumpCovers(); player.update();
+    pumpMain(); pumpCovers(); player.update();
 
-    fill(0, 0, W, H, BG);
-    drawText(fL, screen == Screen::Home ? "Couchtunes" : openAlbum.name, LEFT, 34, FG, 1200);
-    if (screen == Screen::Home) drawText(fS, "native preview", LEFT + 290, 52, ACC);
-    drawText(fS, std::to_string(fps) + " fps", W - 260, 44, DIM);
-    if (!lastKey.empty()) drawText(fS, "last key: " + lastKey, W - 700, 44, DIM, 420);
-    if (screen == Screen::Home) drawHome(dt); else drawAlbum(dt);
-    if (!status.empty()) {
-      drawText(fM, status, LEFT, 180, ACC, W - 2 * LEFT);
-      if (!haveCfg) {
-        int y = 250;
-        drawText(fS, "Create one of these files with your server details:", LEFT, y, FG);
-        for (auto& p : configPaths(cfgArg)) { y += 40; drawText(fS, p, LEFT + 30, y, DIM, W - 2 * LEFT); }
-        drawText(fS, "{\"server\": \"https://music.example.com\", \"user\": \"name\", \"password\": \"secret\"}", LEFT, y + 60, FG, W - 2 * LEFT);
-      }
+    hits.clear();
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
+    SDL_RenderCopy(R, bgTex, nullptr, nullptr);
+    if (tab == T_NOW) drawNow(dt);
+    else {
+      if (!pages.empty()) drawPage(pages.back(), dt);
+      else if (tab == T_LISTEN) drawListen(dt);
+      else drawLibView(tab == T_LIB ? lib : fav, dt);
+      drawNav();
     }
-    drawBar();
-    if (!audioOk || !(mixFlags & MIX_INIT_MP3)) drawText(fS, std::string(audioOk ? "" : "audio device failed. ") + ((mixFlags & MIX_INIT_MP3) ? "" : "mp3 decoder missing"), LEFT + 700, H - 150, ACC);
+    if (!haveCfg) {
+      int y = 250;
+      drawText(F(32, 1), status, 120, 200, {250, 36, 60, 255}, W - 240);
+      drawText(F(26, 0), "Create one of these files with your server details:", 120, y, TH.fg);
+      for (auto& p : configPaths(cfgArg)) { y += 40; drawText(F(24, 0), p, 150, y, TH.fg2, W - 300); }
+      drawText(F(24, 0), "{\"server\": \"https://music.example.com\", \"user\": \"name\", \"password\": \"secret\"}", 120, y + 70, TH.fg, W - 240);
+    }
+    if (SDL_GetTicks() < toastUntil) {
+      int tw = textW(F(26, 1), toast) + 60; rr((W - tw) / 2, 940, tw, 64, 32, {30, 30, 32, 255}, 230); drawText(F(26, 1), toast, W / 2, 981, {255, 255, 255, 255}, 0, 1);
+    }
+    if (!audioOk || !(mixFlags & MIX_INIT_MP3)) drawText(F(20, 0), std::string(audioOk ? "" : "audio device failed. ") + ((mixFlags & MIX_INIT_MP3) ? "" : "mp3 decoder missing"), 20, H - 16, {250, 36, 60, 255});
+    if (getenv("COUCHTUNES_DEBUG")) drawText(F(18, 0), std::to_string(fps) + " fps  " + lastKey, W - 20, H - 14, TH.fg2, 0, 2);
     SDL_RenderPresent(R);
-    frame++;
-    if (shot && frame >= shotFrames && (!script || stepAt >= steps.size())) { savePng(shot); quit = true; }
+    frameNo++;
+    if (shot && frameNo >= shotFrames && (!script || stepAt >= steps.size())) { savePng(shot); quitReq = true; }
     if (shot) SDL_Delay(16);
   }
   player.stopMusic();
   Mix_CloseAudio(); IMG_Quit(); SDL_Quit(); curl_global_cleanup();
-  _exit(0);   // background workers may be mid-download; do not wait for them
+  _exit(0);
 }

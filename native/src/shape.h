@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 
-struct Font { FT_Face face = nullptr; hb_font_t* hb = nullptr; int px = 0; int ascent = 0, height = 0; };
+struct Font { FT_Face face = nullptr; hb_font_t* hb = nullptr; int px = 0; int ascent = 0, descent = 0, height = 0; Font* fb = nullptr; };
 
 static FT_Library g_ft;
 static bool ftInit() { return FT_Init_FreeType(&g_ft) == 0; }
@@ -24,8 +24,14 @@ static Font* fontOpen(const std::string& path, int px) {
   f->hb = hb_ft_font_create_referenced(face);
   hb_ft_font_set_load_flags(f->hb, FT_LOAD_DEFAULT);
   f->ascent = (int)(face->size->metrics.ascender >> 6);
-  f->height = (int)((face->size->metrics.ascender - face->size->metrics.descender) >> 6) + 2;
+  f->descent = (int)(-face->size->metrics.descender >> 6);
+  f->height = f->ascent + f->descent + 2;
   return f;
+}
+// Glyphs missing from the main font (Arabic, for instance) come from the fallback font.
+static void fontSetFallback(Font* f, Font* fb) {
+  f->fb = fb;
+  if (fb) { f->ascent = std::max(f->ascent, fb->ascent); f->descent = std::max(f->descent, fb->descent); f->height = f->ascent + f->descent + 2; }
 }
 
 static std::vector<uint32_t> utf8cps(const std::string& s) {
@@ -73,7 +79,7 @@ static std::vector<Run> bidiRuns(const std::vector<uint32_t>& cp, bool& baseRtl)
   return runs;
 }
 
-struct Shaped { hb_buffer_t* buf; bool rtl; };
+struct Shaped { hb_buffer_t* buf; bool rtl; Font* font; };
 
 static SDL_Surface* renderText(Font* f, const std::string& utf8, SDL_Color col) {
   std::vector<uint32_t> cp = utf8cps(utf8);
@@ -82,15 +88,17 @@ static SDL_Surface* renderText(Font* f, const std::string& utf8, SDL_Color col) 
   std::vector<Shaped> sh;
   int total = 0;
   for (auto& r : runs) {
+    Font* rf = f;
+    if (f->fb) { for (size_t k = r.a; k < r.b; k++) if (cp[k] > 32 && !FT_Get_Char_Index(f->face, cp[k])) { rf = f->fb; break; } }
     hb_buffer_t* b = hb_buffer_create();
     hb_buffer_add_utf32(b, cp.data(), (int)cp.size(), (unsigned)r.a, (int)(r.b - r.a));
     hb_buffer_set_direction(b, r.rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
     hb_buffer_guess_segment_properties(b);
     hb_buffer_set_direction(b, r.rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
-    hb_shape(f->hb, b, nullptr, 0);
+    hb_shape(rf->hb, b, nullptr, 0);
     unsigned n; hb_glyph_position_t* p = hb_buffer_get_glyph_positions(b, &n);
     for (unsigned i = 0; i < n; i++) total += p[i].x_advance >> 6;
-    sh.push_back({b, r.rtl});
+    sh.push_back({b, r.rtl, rf});
   }
   int W = total + 4, H = f->height;
   SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, W > 0 ? W : 1, H, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -101,8 +109,8 @@ static SDL_Surface* renderText(Font* f, const std::string& utf8, SDL_Color col) 
     unsigned n; hb_glyph_info_t* gi = hb_buffer_get_glyph_infos(x.buf, &n);
     hb_glyph_position_t* gp = hb_buffer_get_glyph_positions(x.buf, &n);
     for (unsigned i = 0; i < n; i++) {
-      if (!FT_Load_Glyph(f->face, gi[i].codepoint, FT_LOAD_RENDER)) {
-        FT_GlyphSlot g = f->face->glyph; FT_Bitmap& bm = g->bitmap;
+      if (!FT_Load_Glyph(x.font->face, gi[i].codepoint, FT_LOAD_RENDER)) {
+        FT_GlyphSlot g = x.font->face->glyph; FT_Bitmap& bm = g->bitmap;
         int gx = pen + (gp[i].x_offset >> 6) + g->bitmap_left, gy = base - (gp[i].y_offset >> 6) - g->bitmap_top;
         for (unsigned yy = 0; yy < bm.rows; yy++) for (unsigned xx = 0; xx < bm.width; xx++) {
           int px = gx + (int)xx, py = gy + (int)yy;
