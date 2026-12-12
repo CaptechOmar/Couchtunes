@@ -1,0 +1,29 @@
+name: Native toolchain probe
+# Experiment: what does the webOS native toolchain ship? Runs only on the native-probe branch.
+on:
+  push:
+    branches: [native-probe]
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Download the toolchain
+        run: |
+          set -e
+          REL=webos-d7ed7ee.6
+          curl -fsSL --retry 5 -o ndk.tar.bz2 "https://github.com/webosbrew/native-toolchain/releases/download/$REL/arm-webos-linux-gnueabi_sdk-buildroot_linux-aarch64.tar.bz2"
+          echo "45a2d12ff557457d92cde4fddaa77a6f1090fca03adc43bb74397e5e0c379501  ndk.tar.bz2" | sha256sum -c -
+          mkdir ndk && tar -xjf ndk.tar.bz2 -C ndk
+          ls ndk
+      - name: What is in it
+        run: |
+          S=$(echo ndk/*/arm-webos-linux-gnueabi/sysroot)
+          echo "SYSROOT=$S"
+          echo "== libraries"; ls $S/usr/lib | grep -E "SDL|EGL|GLES|wayland|freetype|harfbuzz|avcodec|avformat|pulse|alsa|curl|ssl|crypto|png|jpeg|webp|fribidi|pango|cairo|webos|pbnjson|luna|glib|gst|json" | head -80
+          echo "== headers"; ls $S/usr/include | grep -E "SDL|EGL|GLES|wayland|freetype|harfbuzz|curl|openssl|png|jpeg|webp|fribidi|pbnjson|luna|glib|gst|ft2build" | head -60
+          echo "== gcc"; ls ndk/*/bin | grep -E "gcc|g\+\+" | head
+      - name: Compile a test program
+        run: |
+          B=$(echo ndk/*/bin)
+          printf '#include <stdio.h>\nint main(){puts("hello webos");return 0;}\n' > t.c
+          $B/arm-webos-linux-gnueabi-gcc t.c -o t && file t && $B/arm-webos-linux-gnueabi-readelf -A t | head -12
