@@ -1,10 +1,10 @@
 {
-  "id": "com.cadence.navidrome.native",
+  "id": "com.captechomar.couchtunes",
   "version": "0.1.1",
   "vendor": "CaptechOmar",
   "type": "native",
   "main": "couchtunes-native",
-  "title": "Couchtunes Native",
+  "title": "Couchtunes",
   "appDescription": "Native preview of Couchtunes, an Apple Music-style Navidrome player",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
