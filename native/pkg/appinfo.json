@@ -1,0 +1,13 @@
+{
+  "id": "com.cadence.navidrome.native",
+  "version": "0.1.0",
+  "vendor": "CaptechOmar",
+  "type": "native",
+  "main": "couchtunes-native",
+  "title": "Couchtunes Native",
+  "appDescription": "Native preview of Couchtunes, an Apple Music-style Navidrome player",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "iconColor": "#121214",
+  "requiredMemory": 200
+}

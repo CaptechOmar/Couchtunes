@@ -1,0 +1,39 @@
+name: Native app (webOS)
+# Experiment: builds the native Couchtunes proof of concept as a webOS package.
+on:
+  push:
+    branches: [native]
+    paths: ['native/**', '.github/workflows/native.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm      # the webOS toolchain has no x86 Linux build
+    steps:
+      - uses: actions/checkout@v4
+      - name: webOS toolchain
+        run: |
+          set -e
+          REL=webos-d7ed7ee.6
+          curl -fsSL --retry 5 -o ndk.tar.bz2 "https://github.com/webosbrew/native-toolchain/releases/download/$REL/arm-webos-linux-gnueabi_sdk-buildroot_linux-aarch64.tar.bz2"
+          echo "45a2d12ff557457d92cde4fddaa77a6f1090fca03adc43bb74397e5e0c379501  ndk.tar.bz2" | sha256sum -c -
+          mkdir -p "$HOME/webos-ndk" && tar -xjf ndk.tar.bz2 -C "$HOME/webos-ndk"
+      - name: Build
+        working-directory: native
+        run: make WEBOS=1 NDK="$HOME/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot" OUT=build
+      - name: Check the binary
+        working-directory: native
+        run: |
+          file build/couchtunes-native
+          "$HOME/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-readelf" -d build/couchtunes-native | grep NEEDED
+      - name: Package
+        run: |
+          set -e
+          npm install -g @webos-tools/cli
+          mkdir -p stage out
+          cp native/build/couchtunes-native stage/
+          cp native/pkg/appinfo.json native/pkg/icon.png native/pkg/largeIcon.png stage/
+          cp native/assets/appfont.ttf stage/
+          ares-package stage -o out --no-minify
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: couchtunes-native-ipk, path: out/*.ipk }
