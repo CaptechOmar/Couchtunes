@@ -3,7 +3,7 @@
 #include <SDL.h>
 #include <SDL_image.h>
 #include <SDL_mixer.h>
-#include <SDL_ttf.h>
+#include "shape.h"
 #include <curl/curl.h>
 
 #include <unistd.h>
@@ -190,12 +190,12 @@ class Pool {
 // ---------------------------------------------------------------- rendering helpers
 
 static SDL_Renderer* R;
-static TTF_Font *fS, *fM, *fL, *fXL;
+static Font *fS, *fM, *fL, *fXL;
 
 struct Tex { SDL_Texture* t = nullptr; int w = 0, h = 0; };
 
 static std::map<std::string, Tex> textCache;
-static Tex text(TTF_Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
+static Tex text(Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
   if (s.empty()) return {};
   std::string k = std::to_string((uintptr_t)f) + "|" + std::to_string(maxW) + "|" + std::to_string(c.r) + "," + std::to_string(c.g) + "|" + s;
   auto it = textCache.find(k);
@@ -203,7 +203,7 @@ static Tex text(TTF_Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
   if (textCache.size() > 600) { for (auto& e : textCache) SDL_DestroyTexture(e.second.t); textCache.clear(); }
   // cut long text with an ellipsis so it fits the card
   std::string base = s, shown = s;
-  SDL_Surface* sf = TTF_RenderUTF8_Blended(f, shown.c_str(), c);
+  SDL_Surface* sf = renderText(f, shown, c);
   while (sf && maxW && sf->w > maxW && !base.empty()) {
     SDL_FreeSurface(sf);
     size_t n = base.size() - 1;
@@ -211,7 +211,7 @@ static Tex text(TTF_Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
     base.resize(n);
     while (!base.empty() && base.back() == ' ') base.pop_back();
     shown = base + "\xE2\x80\xA6";
-    sf = TTF_RenderUTF8_Blended(f, shown.c_str(), c);
+    sf = renderText(f, shown, c);
   }
   if (!sf) return {};
   Tex t{SDL_CreateTextureFromSurface(R, sf), sf->w, sf->h};
@@ -225,7 +225,7 @@ static void fill(int x, int y, int w, int h, SDL_Color c, int alpha = 255) {
   SDL_SetRenderDrawColor(R, c.r, c.g, c.b, alpha);
   SDL_Rect r{x, y, w, h}; SDL_RenderFillRect(R, &r);
 }
-static void drawText(TTF_Font* f, const std::string& s, int x, int y, SDL_Color c, int maxW = 0) {
+static void drawText(Font* f, const std::string& s, int x, int y, SDL_Color c, int maxW = 0) {
   Tex t = text(f, s, c, maxW);
   if (t.t) { SDL_Rect d{x, y, t.w, t.h}; SDL_RenderCopy(R, t.t, nullptr, &d); }
 }
@@ -510,13 +510,13 @@ static bool savePng(const char* path) {
   return ok;
 }
 
-static TTF_Font* openFont(int px) {
+static Font* openFont(int px) {
   std::vector<std::string> paths;
   if (const char* e = getenv("COUCHTUNES_FONT")) paths.push_back(e);
   paths.push_back("appfont.ttf");
   if (const char* b = SDL_GetBasePath()) paths.push_back(std::string(b) + "appfont.ttf");
   paths.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-  for (auto& p : paths) if (TTF_Font* f = TTF_OpenFont(p.c_str(), px)) return f;
+  for (auto& p : paths) if (Font* f = fontOpen(p, px)) return f;
   return nullptr;
 }
 
@@ -532,7 +532,7 @@ int main(int argc, char** argv) {
   curl_global_init(CURL_GLOBAL_DEFAULT);
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
   IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG | IMG_INIT_WEBP);
-  TTF_Init();
+  if (!ftInit()) { fprintf(stderr, "FreeType init failed\n"); return 1; }
   int mixFlags = Mix_Init(MIX_INIT_MP3 | MIX_INIT_OGG | MIX_INIT_FLAC | MIX_INIT_OPUS);
   bool audioOk = Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) == 0;
 
@@ -617,6 +617,6 @@ int main(int argc, char** argv) {
     if (shot) SDL_Delay(16);
   }
   player.stopMusic();
-  Mix_CloseAudio(); TTF_Quit(); IMG_Quit(); SDL_Quit(); curl_global_cleanup();
+  Mix_CloseAudio(); IMG_Quit(); SDL_Quit(); curl_global_cleanup();
   _exit(0);   // background workers may be mid-download; do not wait for them
 }

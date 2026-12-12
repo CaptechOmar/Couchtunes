@@ -7,17 +7,23 @@ ifdef WEBOS
   NDK  ?= $(HOME)/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot
   CXX  = $(NDK)/bin/arm-webos-linux-gnueabi-g++
   SYSROOT = $(NDK)/arm-webos-linux-gnueabi/sysroot
-  CXXFLAGS += -O2 -std=c++17 -Wall -I$(SYSROOT)/usr/include/SDL2 -I$(SYSROOT)/usr/include
+  CXXFLAGS += -O2 -std=c++17 -Wall -I$(SYSROOT)/usr/include/SDL2 -I$(SYSROOT)/usr/include/freetype2 -I$(SYSROOT)/usr/include -I$(HB)/src
   LDFLAGS  += -static-libstdc++ -static-libgcc -Wl,-rpath-link,$(SYSROOT)/usr/lib
-  LIBS = -lSDL2 -lSDL2_ttf -lSDL2_image -lSDL2_mixer -lcurl -lpthread
+  LIBS = -lSDL2 -lSDL2_image -lSDL2_mixer -lcurl -lfreetype -lpthread
+  HBOBJ = $(OUT)/harfbuzz.o
 else
-  CXXFLAGS += -O2 -std=c++17 -Wall $(shell pkg-config --cflags sdl2 SDL2_ttf SDL2_image SDL2_mixer libcurl)
-  LIBS = $(shell pkg-config --libs sdl2 SDL2_ttf SDL2_image SDL2_mixer libcurl) -lpthread
+  CXXFLAGS += -O2 -std=c++17 -Wall $(shell pkg-config --cflags sdl2 SDL2_image SDL2_mixer libcurl freetype2 harfbuzz)
+  LIBS = $(shell pkg-config --libs sdl2 SDL2_image SDL2_mixer libcurl freetype2 harfbuzz) -lpthread
 endif
 
-$(OUT)/couchtunes-native: $(SRC) src/json.h
+HB ?= third_party/harfbuzz
+$(OUT)/couchtunes-native: $(SRC) src/json.h src/shape.h $(HBOBJ)
 	@mkdir -p $(OUT)
-	$(CXX) $(CXXFLAGS) $(SRC) -o $@ $(LDFLAGS) $(LIBS)
+	$(CXX) $(CXXFLAGS) $(SRC) $(HBOBJ) -o $@ $(LDFLAGS) $(LIBS)
+
+$(OUT)/harfbuzz.o: $(HB)/src/harfbuzz.cc
+	@mkdir -p $(OUT)
+	$(CXX) -O2 -std=c++17 -DHAVE_FREETYPE -DHB_NO_MT -fno-exceptions -fno-rtti -I$(SYSROOT)/usr/include/freetype2 -I$(SYSROOT)/usr/include -c $< -o $@
 
 clean:
 	rm -rf $(OUT)
