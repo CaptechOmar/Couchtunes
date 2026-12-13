@@ -535,6 +535,14 @@ static void makeBackground() {
 
 static std::string mmss(double s) { int t = (int)s; char b[16]; snprintf(b, sizeof b, "%d:%02d", t / 60, t % 60); return b; }
 
+static std::map<std::string, float> anims; static float gdt = 0.016f; static int animCtx = 0;
+static float anim(const std::string& k, bool on) {
+  if (anims.size() > 4000) anims.clear();
+  float& a = anims[k]; a += ((on ? 1.f : 0.f) - a) * std::min(1.f, gdt * 13);
+  if (a < 0.003f) a = 0; if (on && a > 0.997f) a = 1;
+  return a;
+}
+static float animC(const Card& c, bool on) { return anim(std::to_string(animCtx) + c.id, on); }
 static void focusRing(int x, int y, int w, int h, int r) { shadow(x, y, w, h, r); }
 
 static void drawNav() {
@@ -563,10 +571,10 @@ static void drawNav() {
   }
 }
 
-static void cardAt(const Card& c, int x, int y, int cover, bool focused, int titlePx, bool nameBelow = true) {
+static void cardAt(const Card& c, int x, int y, int cover, float fa, int titlePx, bool nameBelow = true) {
   bool circle = c.kind == 'r';
   int w = cover, h = cover, dx = x, dy = y;
-  if (focused) { int g = (int)(cover * 0.07f); dx -= g / 2; dy -= g / 2; w += g; h += g; shadow(dx, dy, w, h, circle ? w / 2 : 16, 9); }
+  if (fa > 0.01f) { int g = (int)(cover * 0.075f * fa); dx -= g / 2; dy -= g / 2; w += g; h += g; shadow(dx, dy, w, h, circle ? w / 2 : 16, (int)(9 * fa) + 1); }
   drawCover(c.cover, dx, dy, w, h, 360, circle);
   if (nameBelow) {
     int tx = circle ? x + cover / 2 : x;
@@ -576,13 +584,14 @@ static void cardAt(const Card& c, int x, int y, int cover, bool focused, int tit
 }
 
 static void drawListen(float dt) {
+  animCtx = 1;
   float want = lr == 0 ? 0 : lr * 441 - 20;
   listenScroll += (want - listenScroll) * std::min(1.0f, dt * 12);
   int sy = (int)listenScroll;
   SDL_Rect clip{0, 100, W, H - 100}; SDL_RenderSetClipRect(R, &clip);
   drawText(F(56, 2), "Listen now", 68, 188 - sy, TH.fg);
   for (int r = 0; r < (int)rows.size(); r++) {
-    Row& row = rows[r];
+    Row& row = rows[r]; animCtx = 100 + r;
     int top = 310 + r * 441 - sy;
     if (top > H || top + 340 < 100) continue;
     drawText(F(30, 2), row.title, 68, top - 33, TH.fg);
@@ -594,10 +603,10 @@ static void drawListen(float dt) {
       if (x > W || x + 236 < -40) continue;
       bool foc = !inNav && r == lr && c == lc;
       if (foc) continue;
-      cardAt(items[c], x, top, 236, false, 22);
+      cardAt(items[c], x, top, 236, animC(items[c], false), 22);
       int rr_ = r, cc = c; addHit(x, top, 236, 236, [rr_, cc] { lr = rr_; lc = cc; inNav = false; });
     }
-    if (r == lr && !items.empty() && lc < (int)items.size() && !inNav) { int x = 68 + lc * 263 + (int)row.x; cardAt(items[lc], x, top, 236, true, 22); }
+    if (r == lr && !items.empty() && lc < (int)items.size() && !inNav) { int x = 68 + lc * 263 + (int)row.x; cardAt(items[lc], x, top, 236, animC(items[lc], true), 22); }
     if (r == lr && lc + 6 >= (int)items.size()) feedMore(row.feed);
     if (items.empty() && !row.feed->loading && row.feed->done) drawText(F(24, 0), "Nothing here yet", 68, top + 60, TH.fg3);
   }
@@ -605,11 +614,13 @@ static void drawListen(float dt) {
 }
 
 static void drawSongRow(const Song& s, int x, int y, int w, int h, bool foc, int heartFocus, bool showAlbum, int num, bool playingNow) {
-  if (foc) { shadow(x, y, w, h, 18, 5); rr(x, y, w, h, 18, TH.focus); }
-  SDL_Color tc = foc ? TH.focusText : TH.fg, sc = foc ? SDL_Color{110, 110, 115, 255} : TH.fg2;
+  float fa = anim("s" + std::to_string(animCtx) + s.id, foc);
+  bool hi = fa > 0.5f;
+  if (fa > 0.01f) { shadow(x, y, w, h, 18, (int)(5 * fa) + 1); rr(x, y, w, h, 18, TH.focus, (int)(255 * fa)); }
+  SDL_Color tc = hi ? TH.focusText : TH.fg, sc = hi ? SDL_Color{110, 110, 115, 255} : TH.fg2;
   int cy = y + h / 2; int tx;
   if (num >= 0) {
-    if (foc || playingNow) icon(icons::Play, x + 53 - (foc ? 11 : 0), cy, 22, playingNow && !foc ? SDL_Color{250, 36, 60, 255} : tc);
+    if (foc || playingNow) icon(icons::Play, x + 53 - (foc ? 11 : 0), cy, 22, playingNow && !hi ? SDL_Color{250, 36, 60, 255} : tc);
     else drawText(F(22, 0), std::to_string(num), x + 65, cy + 8, TH.fg2, 0, 1);
     tx = x + 117 - (foc ? 11 : 0);
   } else {
@@ -640,16 +651,17 @@ static void drawGrid(std::vector<Card>& items, std::shared_ptr<CardFeed>& feed, 
     int x = x0 + c * pitchX, y = top + r * pitchY - sy;
     if (y > H || y + pitchY < minY) continue;
     if (hasFocus && i == selIdx) { focIdx = i; continue; }
-    cardAt(items[i], x, y, cover, false, 22);
+    cardAt(items[i], x, y, cover, animC(items[i], false), 22);
     int ii = i; addHit(x, y, cover, cover, [hover, ii] { hover(ii); });
   }
-  if (focIdx >= 0) { int r = focIdx / cols, c = focIdx % cols; cardAt(items[focIdx], x0 + c * pitchX, top + r * pitchY - sy, cover, true, 22); }
+  if (focIdx >= 0) { int r = focIdx / cols, c = focIdx % cols; cardAt(items[focIdx], x0 + c * pitchX, top + r * pitchY - sy, cover, animC(items[focIdx], true), 22); }
   if (selIdx + cols * 3 >= (int)items.size()) feedMore(feed);
   if (items.empty() && feed->done) drawText(F(26, 0), "Nothing here yet", x0, top + 60 - sy, TH.fg3);
   SDL_RenderSetClipRect(R, nullptr);
 }
 
 static void drawLibView(LibView& v, float dt) {
+  animCtx = 1000 + (v.fav ? 500 : 0) + v.side;
   // sidebar
   static const char* fixedLabels[] = {"Albums", "Artists", "Songs", "Playlists"};
   (void)fixedLabels;
@@ -703,6 +715,8 @@ static void btn(int x, int y, int w, int h, const std::string& label, icons::Id 
 }
 
 static void drawPage(Page& p, float dt) {
+  size_t pi = pages.size() - 1;
+  animCtx = 5000 + (int)pages.size();
   if (p.kind == 'r') {
     int cols = 6;
     SDL_Rect clip{0, 100, W, H - 100}; SDL_RenderSetClipRect(R, &clip);
@@ -715,8 +729,8 @@ static void drawPage(Page& p, float dt) {
       int x = 68 + (i % cols) * 276, y = 480 + (i / cols) * 359 - sy;
       if (y > H || y + 359 < 100) continue;
       bool foc = !inNav && i == p.focus;
-      cardAt(p.cards[i], x, y, 250, foc, 22);
-      int ii = i; addHit(x, y, 250, 250, [&p, ii] { p.focus = ii; inNav = false; });
+      cardAt(p.cards[i], x, y, 250, animC(p.cards[i], foc), 22);
+      int ii = i; addHit(x, y, 250, 250, [pi, ii] { if (pi < pages.size()) { pages[pi].focus = ii; inNav = false; } });
     }
     if (!p.loaded) drawText(F(26, 0), "Loading\xE2\x80\xA6", 68, 520, TH.fg3);
     SDL_RenderSetClipRect(R, nullptr);
@@ -743,7 +757,7 @@ static void drawPage(Page& p, float dt) {
   int by = metaY - 7;
   btn(758, by, 158, 67, "Play", icons::Play, !inNav && p.focus == 0);
   btn(939, by, 191, 67, "Shuffle", icons::Shuffle, !inNav && p.focus == 1);
-  addHit(758, by, 158, 67, [&p] { p.focus = 0; inNav = false; }); addHit(939, by, 191, 67, [&p] { p.focus = 1; inNav = false; });
+  addHit(758, by, 158, 67, [pi] { if (pi < pages.size()) { pages[pi].focus = 0; inNav = false; } }); addHit(939, by, 191, 67, [pi] { if (pi < pages.size()) { pages[pi].focus = 1; inNav = false; } });
   int listTop = by + 90;
   if (p.focus >= 2) { int need = listTop + (p.focus - 2 + 1) * rowH + sy - 1000; want = std::max(0, need); }
   p.scroll += (want - p.scroll) * std::min(1.0f, dt * 12);
@@ -752,7 +766,7 @@ static void drawPage(Page& p, float dt) {
     bool foc = !inNav && p.focus == 2 + i;
     bool pn = player.cur() && player.cur()->id == p.songs[i].id;
     drawSongRow(p.songs[i], 745, ry, 1098, 94, foc, p.col, p.kind == 'p', p.kind == 'a' ? (p.songs[i].track ? p.songs[i].track : i + 1) : -1, pn);
-    int ii = i; addHit(745, ry, 1098, 94, [&p, ii] { p.focus = 2 + ii; p.col = 0; inNav = false; });
+    int ii = i; addHit(745, ry, 1098, 94, [pi, ii] { if (pi < pages.size()) { pages[pi].focus = 2 + ii; pages[pi].col = 0; inNav = false; } });
   }
   SDL_RenderSetClipRect(R, nullptr);
 }
@@ -808,10 +822,11 @@ enum class Cmd { None, Left, Right, Up, Down, Ok, Back, PlayPause, Next, Prev };
 static std::string lastKey;
 static Cmd cmdOf(const SDL_Keysym& k) {
   lastKey = std::string(SDL_GetKeyName(k.sym)) + " (" + std::to_string((int)k.sym) + ")";
+  if (k.scancode == SDL_SCANCODE_AC_BACK) return Cmd::Back;
   switch (k.sym) {
     case SDLK_LEFT: return Cmd::Left; case SDLK_RIGHT: return Cmd::Right; case SDLK_UP: return Cmd::Up; case SDLK_DOWN: return Cmd::Down;
     case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SELECT: return Cmd::Ok;
-    case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_AC_BACK: return Cmd::Back;
+    case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_AC_BACK: case 461: return Cmd::Back;
     case SDLK_SPACE: case SDLK_AUDIOPLAY: case SDLK_MEDIASELECT: return Cmd::PlayPause;
     case SDLK_AUDIONEXT: case SDLK_AUDIOFASTFORWARD: return Cmd::Next;
     case SDLK_AUDIOPREV: case SDLK_AUDIOREWIND: return Cmd::Prev;
@@ -829,12 +844,13 @@ static void setTab(int t) {
 
 static void navCmd(Cmd c) {
   switch (c) {
-    case Cmd::Left: if (navSel > 0) { navSel--; if (navSel < 4) { pages.clear(); setTab(navSel); } } break;
-    case Cmd::Right: if (navSel < 5) { navSel++; if (navSel < 4) { pages.clear(); setTab(navSel); } } break;
+    case Cmd::Left: if (navSel > 0) navSel--; break;
+    case Cmd::Right: if (navSel < 5) navSel++; break;
     case Cmd::Down: case Cmd::Ok:
       if (c == Cmd::Ok && navSel >= 4) { say(navSel == 4 ? "Search is coming soon" : "Settings are coming soon"); break; }
-      if (c == Cmd::Ok && navSel < 4) { pages.clear(); setTab(navSel); }
-      inNav = false; break;
+      if (navSel < 4 && (c == Cmd::Ok || navSel != tab || !pages.empty())) { if (navSel != tab || c == Cmd::Ok) pages.clear(); setTab(navSel); }
+      if (tab != T_NOW) inNav = false; else inNav = false;
+      break;
     case Cmd::Back: if (!pages.empty()) pages.pop_back(); else quitReq = true; break;
     default: break;
   }
@@ -926,10 +942,11 @@ static void listenCmd(Cmd c) {
 
 static void nowCmd(Cmd c) {
   const Song* s = player.cur();
+  if (!s && (c == Cmd::Ok || c == Cmd::Left || c == Cmd::Right)) c = Cmd::Back;
   switch (c) {
     case Cmd::Back: tab = prevTab; inNav = false; break;
-    case Cmd::Up: if (npRow > 0) npRow--; if (npRow < 0) npRow = 0; break;
-    case Cmd::Down: if (npRow < 2) npRow++; break;
+    case Cmd::Up: if (!s) { tab = prevTab; inNav = false; break; } if (npRow > -1) npRow--; break;
+    case Cmd::Down: if (!s) break; if (npRow < 2) npRow++; break;
     case Cmd::Left:
       if (npRow == 0) player.seekBy(-10); else if (npRow == 1 && npCol > 0) npCol--; break;
     case Cmd::Right:
@@ -1034,18 +1051,19 @@ int main(int argc, char** argv) {
       else if (e.type == SDL_KEYDOWN) {
         Cmd c = cmdOf(e.key.keysym);
         if (c == Cmd::Back && e.key.keysym.sym == SDLK_ESCAPE && inNav && pages.empty() && tab != T_NOW) quitReq = true;
-        else doCmd(c);
+        else { hits.clear(); doCmd(c); }
       } else if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) {
-        float lx, ly; SDL_RenderWindowToLogical(R, e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x, e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y, &lx, &ly);
+        int ww = W, wh = H; SDL_GetWindowSize(win, &ww, &wh); if (ww < 1) ww = W; if (wh < 1) wh = H;
+        float lx = (e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x) * (float)W / ww, ly = (e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y) * (float)H / wh;
         bool moved = (int)lx != mouseX || (int)ly != mouseY; mouseX = (int)lx; mouseY = (int)ly;
         if (e.type == SDL_MOUSEBUTTONDOWN || moved) {
           for (int i = (int)hits.size() - 1; i >= 0; i--) {
             auto& h = hits[i]; SDL_Point p{mouseX, mouseY};
-            if (SDL_PointInRect(&p, &h.r)) { auto f = h.f; f(); if (e.type == SDL_MOUSEBUTTONDOWN) { if (tab == T_NOW && npRow == -1) doCmd(Cmd::Ok); else doCmd(Cmd::Ok); } break; }
+            if (SDL_PointInRect(&p, &h.r)) { auto f = h.f; hits.clear(); f(); if (e.type == SDL_MOUSEBUTTONDOWN) doCmd(Cmd::Ok); break; }
           }
         }
       } else if (e.type == SDL_MOUSEWHEEL) {
-        for (int k = 0; k < 2; k++) doCmd(e.wheel.y > 0 ? Cmd::Up : Cmd::Down);
+        hits.clear(); for (int k = 0; k < 2; k++) doCmd(e.wheel.y > 0 ? Cmd::Up : Cmd::Down);
       }
     }
     if (script && stepAt < steps.size() && frameNo - lastStepFrame > 25) {
@@ -1058,7 +1076,7 @@ int main(int argc, char** argv) {
     }
     Uint32 now = SDL_GetTicks(); float dt = (now - last) / 1000.0f; last = now; if (dt > 0.1f) dt = 0.1f;
     fpsN++; if (now - fpsT >= 1000) { fps = fpsN; fpsN = 0; fpsT = now; }
-    pumpMain(); pumpCovers(); player.update();
+    gdt = dt; pumpMain(); pumpCovers(); player.update();
 
     hits.clear();
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
