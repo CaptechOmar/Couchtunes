@@ -4,6 +4,7 @@
 #include <SDL.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_MULTIPLE_MASTERS_H
 #include <hb.h>
 #include <hb-ft.h>
 #include <string>
@@ -16,9 +17,19 @@ struct Font { FT_Face face = nullptr; hb_font_t* hb = nullptr; int px = 0; int a
 static FT_Library g_ft;
 static bool ftInit() { return FT_Init_FreeType(&g_ft) == 0; }
 
-static Font* fontOpen(const std::string& path, int px) {
+static Font* fontOpen(const std::string& path, int px, int wght = 0) {
   FT_Face face;
   if (FT_New_Face(g_ft, path.c_str(), 0, &face)) return nullptr;
+  if (wght) {   // variable font: pick the weight on its first axis
+    FT_MM_Var* mm = nullptr;
+    if (FT_Get_MM_Var(face, &mm) == 0 && mm) {
+      std::vector<FT_Fixed> co(mm->num_axis);
+      for (FT_UInt i = 0; i < mm->num_axis; i++) co[i] = mm->axis[i].def;
+      if (mm->num_axis) co[0] = (FT_Fixed)wght << 16;
+      FT_Set_Var_Design_Coordinates(face, mm->num_axis, co.data());
+      FT_Done_MM_Var(g_ft, mm);
+    }
+  }
   FT_Set_Pixel_Sizes(face, 0, px);
   Font* f = new Font; f->face = face; f->px = px;
   f->hb = hb_ft_font_create_referenced(face);

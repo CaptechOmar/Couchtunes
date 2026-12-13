@@ -174,7 +174,8 @@ static Font* F(int px, int weight = 0) {
   auto it = fonts.find(k); if (it != fonts.end()) return it->second;
   static const char* names[3] = {"Inter-Regular.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf"};
   Font* f = fontOpen(fontDir + names[weight], px);
-  Font* fb = fontOpen(fontDir + "fallback.ttf", px);
+  static const int arW[3] = {400, 600, 700};   // Arabic text uses Playpen Sans Arabic, at the weight of the style
+  Font* fb = fontOpen(fontDir + "PlaypenSansArabic.ttf", px, arW[weight]);
   if (!f) f = fb;
   if (f && fb && f != fb) fontSetFallback(f, fb);
   return fonts[k] = f;
@@ -662,7 +663,7 @@ static void drawNav(float dt) {
 static void cardAt(const Card& c, int x, int y, int cover, float fa, int titlePx, bool nameBelow = true) {
   bool circle = c.kind == 'r';
   int w = cover, h = cover, dx = x, dy = y;
-  if (fa > 0.01f) { int g = (int)(cover * 0.11f * fa + 0.5f); dx -= g / 2; dy -= g / 2; w += g; h += g; shadowCss(dx, dy, w, h, (int)(cover * 1.11f), (int)(cover * 1.11f), 10, 26, (int)(102 * fa), circle); }
+  if (fa > 0.01f) { int g = (int)(cover * 0.16f * fa + 0.5f); dx -= g / 2; dy -= g / 2; w += g; h += g; shadowCss(dx, dy, w, h, (int)(cover * 1.16f), (int)(cover * 1.16f), 10, 26, (int)(102 * fa), circle); }
   drawCover(c.cover, dx, dy, w, h, 360, circle);
   if (nameBelow) {
     int tx = circle ? x + cover / 2 : x;
@@ -1346,7 +1347,7 @@ int main(int argc, char** argv) {
       else if (e.type == SDL_KEYDOWN) {
         Cmd c = cmdOf(e.key.keysym);
         if (c == Cmd::Back && e.key.keysym.sym == SDLK_ESCAPE && inNav && pages.empty() && !npOpen) quitReq = true;
-        else { hits.clear(); if (c == Cmd::None) say("Unmapped key: " + lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode)); doCmd(c); }
+        else { hits.clear(); if (c == Cmd::None) { if (getenv("COUCHTUNES_DEBUG")) say("Unmapped key: " + lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode)); continue; } doCmd(c); }
       } else if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) {
         int ww = W, wh = H; SDL_GetWindowSize(win, &ww, &wh); if (ww < 1) ww = W; if (wh < 1) wh = H;
         float lx = (e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x) * (float)W / ww, ly = (e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y) * (float)H / wh;
