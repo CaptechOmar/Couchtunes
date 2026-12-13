@@ -512,7 +512,7 @@ static void starSong(Song& s) {
 
 // ---------------------------------------------------------------- UI state
 
-enum Tab { T_LISTEN, T_NOW, T_LIB, T_FAV };
+enum Tab { T_LISTEN, T_NOW, T_LIB, T_FAV, T_SEARCH };
 static int tab = T_LISTEN, navSel = 0;
 static bool npOpen = false; static float npE = 0;
 static bool inNav = false, quitReq = false;
@@ -636,7 +636,7 @@ static void drawNav(float dt) {
   int xs[6], ws[6], x = px + 6;
   for (int i = 0; i < 4; i++) { xs[i] = x; ws[i] = tw[i]; x += tw[i]; }
   for (int k = 0; k < 2; k++) { xs[4 + k] = x + 4; ws[4 + k] = 56; x += 64; }
-  int tgt = inNav ? navSel : (tab < 4 ? tab : 0);
+  int tgt = inNav ? navSel : (tab == T_SEARCH ? 4 : (tab < 4 ? tab : 0));
   float tx = (float)xs[tgt], twd = (float)ws[tgt];
   if (navHx < 0) { navHx = tx; navHw = twd; }
   // a lightly under-damped spring gives the pill its fluid slide
@@ -1289,7 +1289,10 @@ static Cmd cmdOf(const SDL_Keysym& k) {
   return Cmd::None;
 }
 
+static void searchCmd(Cmd c);
+static int sRow = 0, kr = 1, kc = 0;
 static void setTab(int t) {
+  if (t == T_SEARCH) { tab = t; sRow = 0; kr = 1; kc = 0; return; }
   if (t == T_NOW) { npOpen = true; npRow = 1; npCol = 2; inNav = false; return; }
   tab = t;
   if (t == T_LIB) ensureSection(lib, lib.side);
@@ -1302,7 +1305,9 @@ static void navCmd(Cmd c) {
     case Cmd::Left: if (navSel > 0) navSel--; break;
     case Cmd::Right: if (navSel < 5) navSel++; break;
     case Cmd::Down: case Cmd::Ok:
-      if (c == Cmd::Ok && navSel >= 4) { say(navSel == 4 ? "Search is coming soon" : "Settings are coming soon"); break; }
+      if (navSel == 4) { pages.clear(); setTab(T_SEARCH); inNav = false; break; }
+      if (c == Cmd::Ok && navSel >= 5) { say("Settings are coming soon"); break; }
+      if (c == Cmd::Down && navSel >= 5) break;
       if (navSel == T_NOW) { setTab(T_NOW); break; }
       if (navSel < 4 && (c == Cmd::Ok || navSel != tab || !pages.empty())) { if (navSel != tab || c == Cmd::Ok) pages.clear(); setTab(navSel); }
       inNav = false;
@@ -1473,6 +1478,205 @@ static void nowCmd(Cmd c) {
   }
 }
 
+
+// ---------------------------------------------------------------- search (big field, on-screen keyboard, results)
+struct Key { std::string label, act; float w = 1; bool fn = false; icons::Id ic = icons::Search; bool hasIc = false; };
+static std::string sq, sAsked; static Uint32 sTypedAt = 0;
+static int skMode = 0; static bool skCaps = false;     // 0 letters, 1 numbers and symbols, 2 Arabic
+static int sCard = 0, sSong = 0, sSongCol = 0;   // sRow: 0 keyboard, 1 artists, 2 albums, 3 songs
+struct SRes { std::string q; std::vector<Card> artists, albums; std::vector<Song> songs; };
+static SRes sres; static float sScroll = 0, sRowX[2] = {0, 0};
+static void searchGo(const std::string& q) {
+  if (q.empty()) { sres = SRes(); return; }
+  pool.push([q] {
+    std::string err; J r = apiCall("search3", "query=" + urlEnc(q) + "&artistCount=8&albumCount=12&songCount=25", &err);
+    SRes o; o.q = q;
+    if (err.empty()) {
+      const J& x = r["searchResult3"];
+      for (auto* a : x["artist"].list()) if (a->t == J::Obj) o.artists.push_back(cardArtist(*a));
+      for (auto* a : x["album"].list()) if (a->t == J::Obj) o.albums.push_back(cardAlbum(*a));
+      for (auto* a : x["song"].list()) if (a->t == J::Obj) o.songs.push_back(songOf(*a));
+    }
+    postMain([o] { if (o.q == sq) sres = o; });
+  });
+}
+static void typed() { sTypedAt = SDL_GetTicks(); }
+static void sqBack() { while (!sq.empty() && (sq.back() & 0xC0) == 0x80) sq.pop_back(); if (!sq.empty()) sq.pop_back(); typed(); }
+static std::vector<std::vector<Key>> kbRows() {
+  auto chars = [](const std::vector<std::string>& v) { std::vector<Key> r; for (auto& c : v) { Key k; k.label = c; k.act = c; r.push_back(k); } return r; };
+  auto split = [](const std::string& s) { std::vector<std::string> o; for (size_t i = 0; i < s.size();) { unsigned char c = s[i]; size_t n = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2; o.push_back(s.substr(i, n)); i += n; } return o; };
+  auto fn = [](const std::string& l, const std::string& a) { Key k; k.label = l; k.act = a; k.fn = true; return k; };
+  std::vector<std::vector<Key>> rows;
+  Key del; del.label = ""; del.act = "back"; del.fn = true; del.w = 1.8f; del.ic = icons::Backspace; del.hasIc = true;
+  if (skMode == 1) {
+    rows.push_back({fn("abc", "mode"), fn("space", "space")});
+    rows.push_back(chars(split("1234567890"))); rows.push_back(chars(split(".:/-_@+&?!"))); auto r3 = chars(split(",#%=^*()[]")); r3.push_back(del); rows.push_back(r3);
+  } else if (skMode == 2) {
+    rows.push_back({fn("123", "mode"), fn("ABC", "lang"), fn("space", "space")});
+    rows.push_back(chars(split("1234567890")));
+    rows.push_back(chars(split("\xD8\xB6\xD8\xB5\xD8\xAB\xD9\x82\xD9\x81\xD8\xBA\xD8\xB9\xD9\x87\xD8\xAE\xD8\xAD\xD8\xAC\xD8\xAF")));
+    rows.push_back(chars(split("\xD8\xB4\xD8\xB3\xD9\x8A\xD8\xA8\xD9\x84\xD8\xA7\xD8\xAA\xD9\x86\xD9\x85\xD9\x83\xD8\xB7")));
+    auto r4 = chars({"\xD8\xB0", "\xD8\xA6", "\xD8\xA1", "\xD8\xA4", "\xD8\xB1", "\xD9\x84\xD8\xA7", "\xD9\x89", "\xD8\xA9", "\xD9\x88", "\xD8\xB2", "\xD8\xB8"}); r4.push_back(del); rows.push_back(r4);
+  } else {
+    Key caps = fn("Aa", "caps");
+    rows.push_back({fn("123", "mode"), fn("\xD8\xB9\xD8\xB1\xD8\xA8\xD9\x8A", "lang"), fn("space", "space"), caps});
+    auto up = [&](const std::string& s) { std::vector<std::string> o = split(s); if (skCaps) for (auto& c : o) c = std::string(1, (char)toupper(c[0])); return o; };
+    rows.push_back(chars(split("1234567890"))); rows.push_back(chars(up("qwertyuiop"))); rows.push_back(chars(up("asdfghjkl")));
+    auto r4 = chars(up("zxcvbnm")); r4.push_back(del); rows.push_back(r4);
+  }
+  return rows;
+}
+static const int KB_X = 414, KB_W = 1092, KB_Y = 238, KB_H = 57, KB_P = 64;
+static std::vector<std::vector<SDL_Rect>> kbRects(const std::vector<std::vector<Key>>& rows) {
+  std::vector<std::vector<SDL_Rect>> out;
+  for (size_t ri = 0; ri < rows.size(); ri++) {
+    auto& r = rows[ri]; std::vector<SDL_Rect> rr_; int y = KB_Y + (int)ri * KB_P;
+    if (ri == 0) {
+      int total = 0; std::vector<int> ws; for (auto& k : r) { int w = std::max(56, textW(F(22, 2), k.label) + 40); ws.push_back(w); total += w + 8; }
+      int x = (W - total + 8) / 2; for (int w : ws) { rr_.push_back({x, y, w, KB_H}); x += w + 8; }
+    } else {
+      int pad = (skMode == 0 && ri >= 3) ? (int)(KB_W * 0.045f) : 0; float flex = 0; for (auto& k : r) flex += k.w;
+      float unit = (KB_W - 2 * pad - 7.f * (r.size() - 1)) / flex; float x = (float)(KB_X + pad);
+      for (auto& k : r) { int w = (int)(unit * k.w); rr_.push_back({(int)x, y, w, KB_H}); x += unit * k.w + 7; }
+    }
+    out.push_back(rr_);
+  }
+  return out;
+}
+static void keyPress(const Key& k) {
+  if (k.act == "mode") { skMode = skMode == 1 ? 0 : 1; skCaps = false; kr = std::min(kr, 4); kc = 0; return; }
+  if (k.act == "lang") { skMode = skMode == 2 ? 0 : 2; skCaps = false; kc = 0; return; }
+  if (k.act == "caps") { skCaps = !skCaps; return; }
+  if (k.act == "back") { sqBack(); return; }
+  if (k.act == "space") { if (!sq.empty() && sq.back() != ' ') { sq += ' '; typed(); } return; }
+  sq += k.act; typed(); if (skCaps) skCaps = false;
+}
+static int sSecCount() { return (int)(!sres.artists.empty()) + (int)(!sres.albums.empty()) + (int)(!sres.songs.empty()); }
+static bool sHas(int row) { return row == 1 ? !sres.artists.empty() : row == 2 ? !sres.albums.empty() : row == 3 ? !sres.songs.empty() : true; }
+static void searchCmd(Cmd c) {
+  auto rows = kbRows(); auto rc = kbRects(rows);
+  if (sRow == 0) {
+    kr = std::max(0, std::min(kr, (int)rows.size() - 1)); kc = std::max(0, std::min(kc, (int)rows[kr].size() - 1));
+    auto nearest = [&](int row) { int cx = rc[kr][kc].x + rc[kr][kc].w / 2, best = 0; for (int i = 0; i < (int)rc[row].size(); i++) if (abs(rc[row][i].x + rc[row][i].w / 2 - cx) < abs(rc[row][best].x + rc[row][best].w / 2 - cx)) best = i; return best; };
+    switch (c) {
+      case Cmd::Left: if (kc > 0) kc--; break;
+      case Cmd::Right: if (kc + 1 < (int)rows[kr].size()) kc++; break;
+      case Cmd::Up: if (kr > 0) { kc = nearest(kr - 1); kr--; } else inNav = true; break;
+      case Cmd::Down:
+        if (kr + 1 < (int)rows.size()) { kc = nearest(kr + 1); kr++; }
+        else for (int r = 1; r <= 3; r++) if (sHas(r)) { sRow = r; sCard = 0; sSong = 0; sSongCol = 0; break; }
+        break;
+      case Cmd::Ok: keyPress(rows[kr][kc]); break;
+      case Cmd::Back: if (!sq.empty()) { sq.clear(); typed(); } else inNav = true; break;
+      default: break;
+    }
+    return;
+  }
+  auto& cards = sRow == 1 ? sres.artists : sres.albums;
+  int prev = 0, next = 4; for (int r = sRow - 1; r >= 1; r--) if (sHas(r)) { prev = r; break; } for (int r = sRow + 1; r <= 3; r++) if (sHas(r)) { next = r; break; }
+  auto up = [&] { if (prev) { sRow = prev; sCard = std::min(sCard, std::max(0, (int)(sRow == 1 ? sres.artists : sres.albums).size() - 1)); } else sRow = 0; };
+  auto down = [&] { if (next < 4) { sRow = next; sCard = std::min(sCard, std::max(0, (int)(sRow == 1 ? sres.artists : sres.albums).size() - 1)); sSong = 0; } };
+  if (sRow == 3) {
+    int n = (int)sres.songs.size();
+    switch (c) {
+      case Cmd::Up: if (sSong > 0) sSong--; else up(); sSongCol = 0; break;
+      case Cmd::Down: if (sSong + 1 < n) sSong++; sSongCol = 0; break;
+      case Cmd::Left: if (sSongCol > 0) sSongCol--; break;
+      case Cmd::Right: if (sSongCol < 1) sSongCol++; break;
+      case Cmd::Ok: if (sSong < n) { if (sSongCol == 1) starSong(sres.songs[sSong]); else player.play(std::vector<Song>(sres.songs.begin() + sSong, sres.songs.end()), 0); } break;
+      case Cmd::Back: sRow = 0; break;
+      default: break;
+    }
+    return;
+  }
+  int n = (int)cards.size();
+  switch (c) {
+    case Cmd::Left: if (sCard > 0) sCard--; break;
+    case Cmd::Right: if (sCard + 1 < n) sCard++; break;
+    case Cmd::Up: up(); break;
+    case Cmd::Down: down(); break;
+    case Cmd::Ok: if (sCard < n) openCard(cards[sCard]); break;
+    case Cmd::Back: sRow = 0; break;
+    default: break;
+  }
+}
+static void drawSearch(float dt) {
+  animCtx = 7000;
+  if (sq != sAsked && SDL_GetTicks() - sTypedAt > 350) { sAsked = sq; searchGo(sq); }
+  // layout of the results (above the fold they sit under the keyboard)
+  int secY[4] = {0, 0, 0, 0}; int y = 610;
+  if (!sres.artists.empty()) { secY[1] = y; y += 441; }
+  if (!sres.albums.empty()) { secY[2] = y; y += 441; }
+  if (!sres.songs.empty()) { secY[3] = y; }
+  float want = 0;
+  if (sRow == 1 || sRow == 2) want = (float)(secY[sRow] - 190);
+  else if (sRow == 3) want = (float)std::max(secY[3] - 190, secY[3] + 70 + sSong * 96 - 420);
+  sScroll += (want - sScroll) * std::min(1.f, dt * 12); int sy = (int)sScroll;
+  SDL_Rect clip{0, 100, W, H - 100}; SDL_RenderSetClipRect(R, &clip);
+  // the field
+  { bool foc = sRow == 0 && !inNav;
+    rr(68, 116 - sy, W - 136, 84, 17, TH.btn, darkTheme ? 40 : 40);
+    if (foc) { rr(66, 114 - sy, W - 132, 88, 19, TH.fg2, 255); rr(68, 116 - sy, W - 136, 84, 17, darkTheme ? SDL_Color{40, 40, 44, 255} : SDL_Color{240, 240, 243, 255}, 255); }
+    icon(icons::Search, 68 + 40, 158 - sy, 38, TH.fg2);
+    if (sq.empty()) drawText(F(48, 2), "Artists, Songs and More", 68 + 82, 176 - sy, TH.fg2, W - 300, 0, 200);
+    else drawText(F(48, 2), sq, 68 + 82, 176 - sy, TH.fg, W - 300);
+    if (foc && (SDL_GetTicks() / 530) % 2 == 0) { int tw = sq.empty() ? 0 : textW(F(48, 2), sq); if (tw > W - 300) tw = W - 300; fillA(68 + 82 + tw + 4, 130 - sy, 3, 54, TH.fg); } }
+  // the keyboard
+  auto rows = kbRows(); auto rc = kbRects(rows); int focR = -1, focC = -1;
+  for (int r = 0; r < (int)rows.size(); r++) for (int k = 0; k < (int)rows[r].size(); k++) {
+    const Key& key = rows[r][k]; SDL_Rect q = rc[r][k]; q.y -= sy;
+    bool foc = sRow == 0 && !inNav && kr == r && kc == k;
+    if (foc) { focR = r; focC = k; }
+    int rr_ = r, kk = k; addHit(q.x, q.y, q.w, q.h, [rr_, kk] { sRow = 0; kr = rr_; kc = kk; inNav = false; });
+    if (foc) continue;
+    bool on = key.act == "caps" && skCaps;
+    if (key.fn) rr(q.x, q.y, q.w, q.h, 11, on ? TH.fg : TH.btn, on ? 255 : (darkTheme ? 70 : 60));
+    else rr(q.x, q.y, q.w, q.h, 11, TH.btn, darkTheme ? 70 : 60);
+    SDL_Color tc = on ? (TH.fg.r < 128 ? SDL_Color{255, 255, 255, 255} : SDL_Color{29, 29, 31, 255}) : (key.fn ? TH.fg : TH.fg);
+    if (key.hasIc) icon(key.ic, q.x + q.w / 2, q.y + q.h / 2, 30, tc);
+    else if (key.fn) drawText(F(22, 2), key.label, q.x + q.w / 2, q.y + q.h / 2 + 8, tc, 0, 1);
+    else drawText(F(33, 1), key.label, q.x + q.w / 2, q.y + q.h / 2 + 12, tc, 0, 1);
+  }
+  if (focR >= 0) {
+    const Key& key = rows[focR][focC]; SDL_Rect q = rc[focR][focC]; q.y -= sy;
+    float fa = anim("kfoc", true); (void)fa;
+    int gx = (int)(q.w * 0.14f), gy = (int)(q.h * 0.14f);
+    SDL_Rect b{q.x - gx, q.y - gy, q.w + 2 * gx, q.h + 2 * gy};
+    shadowCss(b.x, b.y, b.w, b.h, b.w, b.h, 8, 22, 89); rr(b.x, b.y, b.w, b.h, 14, {255, 255, 255, 255}, 255);
+    SDL_Color tc{17, 17, 17, 255};
+    if (key.hasIc) icon(key.ic, b.x + b.w / 2, b.y + b.h / 2, 38, tc);
+    else if (key.fn) drawText(F(26, 2), key.label, b.x + b.w / 2, b.y + b.h / 2 + 9, tc, 0, 1);
+    else drawText(F(40, 1), key.label, b.x + b.w / 2, b.y + b.h / 2 + 14, tc, 0, 1);
+  }
+  // results
+  if (sq.empty()) drawText(F(26, 0), "Search for artists, albums and songs in your library.", 68, 640 - sy, TH.fg3);
+  else if (sSecCount() == 0 && sres.q == sq) drawText(F(30, 2), "No results for \xE2\x80\x9C" + sq + "\xE2\x80\x9D", 68, 650 - sy, TH.fg2, W - 136);
+  for (int sec = 1; sec <= 2; sec++) {
+    auto& cards = sec == 1 ? sres.artists : sres.albums; if (cards.empty()) continue;
+    animCtx = 7100 + sec; int top = secY[sec] + 50 - sy;
+    drawText(F(30, 2), sec == 1 ? "Artists" : "Albums", 68, secY[sec] + 18 - sy, TH.fg);
+    float tx = sRow == sec ? -std::max(0, sCard - 3) * 263.0f : 0; sRowX[sec - 1] += (tx - sRowX[sec - 1]) * std::min(1.f, dt * 12);
+    int fi = -1;
+    for (int i = 0; i < (int)cards.size(); i++) {
+      int x = 68 + i * 263 + (int)sRowX[sec - 1]; if (x > W || x + 236 < -40) continue;
+      bool foc = sRow == sec && i == sCard && !inNav; if (foc) { fi = i; continue; }
+      cardAt(cards[i], x, top, 236, animC(cards[i], false), 22);
+      int ss = sec, ii = i; addHit(x, top, 236, 236, [ss, ii] { sRow = ss; sCard = ii; inNav = false; });
+    }
+    if (fi >= 0) cardAt(cards[fi], 68 + fi * 263 + (int)sRowX[sec - 1], top, 236, animC(cards[fi], true), 22);
+  }
+  if (!sres.songs.empty()) {
+    animCtx = 7200; drawText(F(30, 2), "Songs", 68, secY[3] + 18 - sy, TH.fg);
+    for (int i = 0; i < (int)sres.songs.size(); i++) {
+      int yy = secY[3] + 50 + i * 96 - sy; if (yy > H || yy + 96 < 100) continue;
+      bool foc = sRow == 3 && !inNav && i == sSong; bool pn = player.cur() && player.cur()->id == sres.songs[i].id;
+      drawSongRow(sres.songs[i], 68, yy, W - 136, 92, foc, sSongCol, true, -1, pn);
+      int ii = i; addHit(68, yy, W - 136, 92, [ii] { sRow = 3; sSong = ii; sSongCol = 0; inNav = false; });
+    }
+  }
+  SDL_RenderSetClipRect(R, nullptr);
+}
+
 static void doCmd(Cmd c) {
   if (c == Cmd::PlayPause) { player.toggle(); return; }
   if (c == Cmd::Next) { player.next(); return; }
@@ -1480,7 +1684,7 @@ static void doCmd(Cmd c) {
   if (npOpen) { nowCmd(c); return; }
   if (inNav) { navCmd(c); return; }
   if (!pages.empty()) { pageCmd(pages.back(), c); return; }
-  if (tab == T_LISTEN) listenCmd(c); else if (tab == T_FAV) favCmd(c); else libCmd(lib, c);
+  if (tab == T_LISTEN) listenCmd(c); else if (tab == T_FAV) favCmd(c); else if (tab == T_SEARCH) searchCmd(c); else libCmd(lib, c);
 }
 
 // ---------------------------------------------------------------- main
@@ -1559,9 +1763,11 @@ int main(int argc, char** argv) {
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_QUIT) { if (!pages.empty() || npOpen || !inNav) { hits.clear(); doCmd(Cmd::Back); } else if (SDL_GetTicks() < exitArmUntil) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
       else if (e.type == SDL_KEYDOWN) {
+        if (e.key.keysym.sym == SDLK_BACKSPACE && tab == T_SEARCH && pages.empty() && !npOpen) { sqBack(); continue; }
         Cmd c = cmdOf(e.key.keysym);
         if (c == Cmd::Back && e.key.keysym.sym == SDLK_ESCAPE && inNav && pages.empty() && !npOpen) quitReq = true;
         else { hits.clear(); if (c == Cmd::None) { if (getenv("COUCHTUNES_DEBUG")) say("Unmapped key: " + lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode)); continue; } doCmd(c); }
+      } else if (e.type == SDL_TEXTINPUT && tab == T_SEARCH && pages.empty() && !npOpen) { sq += e.text.text; typed(); sRow = 0;
       } else if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) {
         int ww = W, wh = H; SDL_GetWindowSize(win, &ww, &wh); if (ww < 1) ww = W; if (wh < 1) wh = H;
         float lx = (e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x) * (float)W / ww, ly = (e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y) * (float)H / wh;
@@ -1595,6 +1801,7 @@ int main(int argc, char** argv) {
       if (!pages.empty()) drawPage(pages.back(), dt);
       else if (tab == T_LISTEN) drawListen(dt);
       else if (tab == T_FAV) drawFav(dt);
+      else if (tab == T_SEARCH) drawSearch(dt);
       else drawLibView(lib, dt);
       drawNav(dt);
     }
