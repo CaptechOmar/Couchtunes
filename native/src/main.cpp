@@ -261,12 +261,30 @@ static void rr(int x, int y, int w, int h, int r, SDL_Color c, int a = 255) {
 // CSS-like box-shadow: a gaussian-blurred rectangle, rendered once per size and drawn stretched.
 struct ShTex { SDL_Texture* t = nullptr; int m = 0; };
 static std::map<std::string, ShTex> shCache;
-static ShTex shGet(int kw, int kh, int blur) {
-  std::string k = std::to_string(kw) + "x" + std::to_string(kh) + "b" + std::to_string(blur);
+static ShTex shGet(int kw, int kh, int blur, bool circ = false) {
+  std::string k = std::to_string(kw) + "x" + std::to_string(kh) + "b" + std::to_string(blur) + (circ ? "c" : "");
   auto it = shCache.find(k); if (it != shCache.end()) return it->second;
   if (shCache.size() > 48) { for (auto& e : shCache) SDL_DestroyTexture(e.second.t); shCache.clear(); }
   double sg = std::max(1.0, blur / 2.0); int m = (int)ceil(sg * 3);
   int tw = kw + 2 * m, th = kh + 2 * m;
+  if (circ) {  // blurred disc: rasterise, then separable gaussian
+    std::vector<float> a((size_t)tw * th, 0.f), b((size_t)tw * th, 0.f);
+    double rx = kw / 2.0, ry = kh / 2.0, cx = m + rx, cy = m + ry;
+    for (int j = 0; j < th; j++) for (int i = 0; i < tw; i++) {
+      float c = 0; for (int sy = 0; sy < 3; sy++) for (int sx = 0; sx < 3; sx++) { double ux = (i + (sx + .5) / 3 - cx) / rx, uy = (j + (sy + .5) / 3 - cy) / ry; c += (ux * ux + uy * uy <= 1) ? 1.f : 0.f; }
+      a[(size_t)j * tw + i] = c / 9;
+    }
+    int rad = m; std::vector<float> kn(2 * rad + 1); float ks = 0;
+    for (int i = -rad; i <= rad; i++) { kn[i + rad] = (float)exp(-(i * i) / (2 * sg * sg)); ks += kn[i + rad]; }
+    for (auto& v : kn) v /= ks;
+    for (int j = 0; j < th; j++) for (int i = 0; i < tw; i++) { float v = 0; for (int d = -rad; d <= rad; d++) { int ii = i + d; if (ii >= 0 && ii < tw) v += a[(size_t)j * tw + ii] * kn[d + rad]; } b[(size_t)j * tw + i] = v; }
+    for (int j = 0; j < th; j++) for (int i = 0; i < tw; i++) { float v = 0; for (int d = -rad; d <= rad; d++) { int jj = j + d; if (jj >= 0 && jj < th) v += b[(size_t)jj * tw + i] * kn[d + rad]; } a[(size_t)j * tw + i] = v; }
+    SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, tw, th, 32, SDL_PIXELFORMAT_ARGB8888);
+    for (int j = 0; j < th; j++) { Uint32* row = (Uint32*)((Uint8*)s->pixels + j * s->pitch); for (int i = 0; i < tw; i++) row[i] = ((Uint32)(std::min(1.f, a[(size_t)j * tw + i]) * 255) << 24); }
+    SDL_Texture* t = SDL_CreateTextureFromSurface(R, s); SDL_FreeSurface(s);
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    return shCache[k] = {t, m};
+  }
   std::vector<float> fx(tw), fy(th);
   auto phi = [](double v) { return 0.5 * (1 + erf(v / 1.41421356)); };
   for (int i = 0; i < tw; i++) fx[i] = (float)(phi((i + 0.5 - m) / sg) - phi((i + 0.5 - m - kw) / sg));
@@ -278,9 +296,9 @@ static ShTex shGet(int kw, int kh, int blur) {
   return shCache[k] = {t, m};
 }
 // (x, y, w, h) is the element as drawn now; (kw, kh) the size it grows to, so the cache key stays the same while it animates.
-static void shadowCss(int x, int y, int w, int h, int kw, int kh, int offY, int blur, int alpha) {
+static void shadowCss(int x, int y, int w, int h, int kw, int kh, int offY, int blur, int alpha, bool circ = false) {
   if (alpha <= 0) return;
-  ShTex t = shGet(kw, kh, blur);
+  ShTex t = shGet(kw, kh, blur, circ);
   float sx = (float)w / kw, sy = (float)h / kh;
   SDL_Rect d{(int)(x - t.m * sx), (int)(y + offY - t.m * sy), (int)((kw + 2 * t.m) * sx), (int)((kh + 2 * t.m) * sy)};
   SDL_SetTextureAlphaMod(t.t, std::min(255, alpha)); SDL_RenderCopy(R, t.t, nullptr, &d);
@@ -644,7 +662,7 @@ static void drawNav(float dt) {
 static void cardAt(const Card& c, int x, int y, int cover, float fa, int titlePx, bool nameBelow = true) {
   bool circle = c.kind == 'r';
   int w = cover, h = cover, dx = x, dy = y;
-  if (fa > 0.01f) { int g = (int)(cover * 0.07f * fa + 0.5f); dx -= g / 2; dy -= g / 2; w += g; h += g; shadowCss(dx, dy, w, h, (int)(cover * 1.07f), (int)(cover * 1.07f), 10, 26, (int)(102 * fa)); }
+  if (fa > 0.01f) { int g = (int)(cover * 0.11f * fa + 0.5f); dx -= g / 2; dy -= g / 2; w += g; h += g; shadowCss(dx, dy, w, h, (int)(cover * 1.11f), (int)(cover * 1.11f), 10, 26, (int)(102 * fa), circle); }
   drawCover(c.cover, dx, dy, w, h, 360, circle);
   if (nameBelow) {
     int tx = circle ? x + cover / 2 : x;
@@ -724,9 +742,36 @@ static void drawSongRow(const Song& s, int x, int y, int w, int h, bool foc, int
   icon(s.starred ? icons::HeartFill : icons::Heart, hx, cy, 32, s.starred ? ACCENT : sc);
 }
 
-static void drawGrid(std::vector<Card>& items, std::shared_ptr<CardFeed>& feed, int x0, int top, int cols, int pitchX, int pitchY, int cover, int selIdx, bool hasFocus, float& scroll, float dt, const std::string& title, int titleX, int minY, std::function<void(int)> hover) {
+struct Az { std::vector<int> row, col, grp, gStart; std::vector<std::string> gl; int rows = 0; };
+static std::string azKey(const std::string& t) {
+  if (t.empty()) return "#";
+  unsigned char c = t[0];
+  if (c < 0x80) return isalpha(c) ? std::string(1, (char)toupper(c)) : "#";
+  int n = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2; return t.substr(0, std::min((size_t)n, t.size()));
+}
+static Az azBuild(const std::vector<Card>& it, int cols) {
+  Az a; std::string last; int r = -1, c = cols;
+  for (size_t i = 0; i < it.size(); i++) {
+    std::string k = azKey(it[i].title);
+    if (a.gl.empty() || k != last) { a.gl.push_back(k); last = k; r++; c = 0; a.gStart.push_back(r); }
+    else if (c >= cols) { r++; c = 0; }
+    a.row.push_back(r); a.col.push_back(c++); a.grp.push_back((int)a.gl.size() - 1);
+  }
+  a.rows = r + 1; return a;
+}
+static const int AZ_H = 66;
+static int azY(const Az& a, int i, int top, int pitchY) { return top + (a.grp[i] + 1) * AZ_H + a.row[i] * pitchY; }
+static int azMove(const Az& a, int i, int dr) {  // item in the row above/below, closest column
+  int tr = a.row[i] + dr; int best = -1;
+  for (int j = 0; j < (int)a.row.size(); j++) if (a.row[j] == tr && (best < 0 || abs(a.col[j] - a.col[i]) < abs(a.col[best] - a.col[i]))) best = j;
+  return best;
+}
+
+static void drawGrid(std::vector<Card>& items, std::shared_ptr<CardFeed>& feed, int x0, int top, int cols, int pitchX, int pitchY, int cover, int selIdx, bool hasFocus, float& scroll, float dt, const std::string& title, int titleX, int minY, std::function<void(int)> hover, bool azOn = false) {
+  Az az; if (azOn) az = azBuild(items, cols);
   int selRow = selIdx / cols;
   float want = std::max(0, selRow * pitchY - 90); if (selRow == 0) want = 0;
+  if (azOn && !items.empty()) { int si = std::min(selIdx, (int)items.size() - 1); want = std::max(0, azY(az, si, top, pitchY) - top - 90); if (az.row[si] == 0) want = 0; }
   scroll += (want - scroll) * std::min(1.0f, dt * 12);
   int sy = (int)scroll;
   SDL_Rect clip{0, minY, W, H - minY}; SDL_RenderSetClipRect(R, &clip);
@@ -734,13 +779,15 @@ static void drawGrid(std::vector<Card>& items, std::shared_ptr<CardFeed>& feed, 
   int focIdx = -1;
   for (int i = 0; i < (int)items.size(); i++) {
     int r = i / cols, c = i % cols;
-    int x = x0 + c * pitchX, y = top + r * pitchY - sy;
+    if (azOn) { r = az.row[i]; c = az.col[i]; }
+    int x = x0 + c * pitchX, y = (azOn ? azY(az, i, top, pitchY) : top + r * pitchY) - sy;
+    if (azOn && c == 0 && az.gStart[az.grp[i]] == r) drawText(F(30, 2), az.gl[az.grp[i]], x0 + 4, y - 26, TH.fg);
     if (y > H || y + pitchY < minY) continue;
     if (hasFocus && i == selIdx) { focIdx = i; continue; }
     cardAt(items[i], x, y, cover, animC(items[i], false), 22);
     int ii = i; addHit(x, y, cover, cover, [hover, ii] { hover(ii); });
   }
-  if (focIdx >= 0) { int r = focIdx / cols, c = focIdx % cols; cardAt(items[focIdx], x0 + c * pitchX, top + r * pitchY - sy, cover, animC(items[focIdx], true), 22); }
+  if (focIdx >= 0) { int r = focIdx / cols, c = focIdx % cols; if (azOn) { r = az.row[focIdx]; c = az.col[focIdx]; } cardAt(items[focIdx], x0 + c * pitchX, (azOn ? azY(az, focIdx, top, pitchY) : top + r * pitchY) - sy, cover, animC(items[focIdx], true), 22); }
   if (selIdx + cols * 3 >= (int)items.size()) feedMore(feed);
   if (items.empty() && feed->done) drawText(F(26, 0), "Nothing here yet", x0, top + 60 - sy, TH.fg3);
   SDL_RenderSetClipRect(R, nullptr);
@@ -788,8 +835,7 @@ static void drawLibView(LibView& v, float dt) {
   } else if (s.cf) {
     bool isRound = s.type == 'r';
     drawGrid(s.cf->items, s.cf, 500, 233, 5, 276, 359, 250, v.sel, v.grid && !inNav, v.scroll, dt, s.label, 500, 110,
-             [&v](int i) { v.grid = true; v.sel = i; inNav = false; });
-    (void)isRound;
+             [&v](int i) { v.grid = true; v.sel = i; inNav = false; }, isRound && !v.fav);
   }
   if (!status.empty()) drawText(F(24, 0), status, 500, 1040, SDL_Color{250, 36, 60, 255}, W - 560);
 }
@@ -1147,6 +1193,19 @@ static void libCmd(LibView& v, Cmd c) {
     return;
   }
   int cols = 5;
+  if (s.type == 'r' && !v.fav && n) {
+    Az az = azBuild(s.cf->items, cols); int sel = std::min(v.sel, n - 1);
+    switch (c) {
+      case Cmd::Left: if (az.col[sel] > 0) v.sel--; else v.grid = false; break;
+      case Cmd::Right: if (sel + 1 < n && az.row[sel + 1] == az.row[sel]) v.sel++; break;
+      case Cmd::Up: { int j = azMove(az, sel, -1); if (j >= 0) v.sel = j; else inNav = true; } break;
+      case Cmd::Down: { int j = azMove(az, sel, 1); if (j >= 0) v.sel = j; } break;
+      case Cmd::Ok: openCard(s.cf->items[sel]); break;
+      case Cmd::Back: v.grid = false; break;
+      default: break;
+    }
+    return;
+  }
   switch (c) {
     case Cmd::Left: if (v.sel % cols) v.sel--; else v.grid = false; break;
     case Cmd::Right: if (v.sel % cols < cols - 1 && v.sel + 1 < n) v.sel++; break;
