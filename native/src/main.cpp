@@ -1028,10 +1028,9 @@ static void drawNow(float dt) {
   struct B { icons::Id id; int x, box, sz; bool key, on; int a; };
   B bs[5] = {{icons::Shuffle, 1028, 50, 33, true, player.shuffle, 166}, {icons::Prev, 1174, 97, 69, false, false, 255},
              {player.paused || !player.playing ? icons::Play : icons::Pause, 1347, 113, 84, false, false, 255},
-             {icons::Next, 1521, 97, 69, false, false, 255}, {icons::Repeat, 1669, 50, 33, true, player.repeat != 0, 166}};
+             {icons::Next, 1521, 97, 69, false, false, 255}, {player.repeat == 2 ? icons::Repeat1 : icons::Repeat, 1669, 50, 33, true, player.repeat != 0, 166}};
   for (int i = 0; i < 5; i++) {
     npButton("c" + std::to_string(i), bs[i].id, bs[i].x, 616, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, bs[i].key, bs[i].on, dim, bs[i].a);
-    if (i == 4 && player.repeat == 2) drawText(F(14, 2), "1", bs[i].x, 621, bs[i].on ? SDL_Color{42, 50, 53, 255} : white, 0, 1);
     int ii = i; addHit(bs[i].x - 48, 568, 96, 96, [ii] { npRow = 1; npCol = ii; });
   }
   icons::Id ids[3] = {s->starred ? icons::HeartFill : icons::Heart, icons::Quote, icons::List};
@@ -1049,7 +1048,7 @@ static void drawNow(float dt) {
 static std::string lastKey;
 static Cmd cmdOf(const SDL_Keysym& k) {
   lastKey = std::string(SDL_GetKeyName(k.sym)) + " (" + std::to_string((int)k.sym) + ")";
-  if (k.scancode == SDL_SCANCODE_AC_BACK) return Cmd::Back;
+  if (k.scancode == SDL_SCANCODE_AC_BACK || (int)k.scancode == 482) return Cmd::Back;
   switch (k.sym) {
     case SDLK_LEFT: return Cmd::Left; case SDLK_RIGHT: return Cmd::Right; case SDLK_UP: return Cmd::Up; case SDLK_DOWN: return Cmd::Down;
     case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SELECT: return Cmd::Ok;
