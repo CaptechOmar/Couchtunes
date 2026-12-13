@@ -491,6 +491,7 @@ struct Player {
     if (paused) { Mix_ResumeMusic(); pausedTotal += SDL_GetTicks() - pausedAt; paused = false; }
     else { Mix_PauseMusic(); pausedAt = SDL_GetTicks(); paused = true; }
   }
+  void clearQueue() { if (idx < 0 || idx >= (int)queue.size()) { queue.clear(); orig.clear(); idx = -1; return; } Song c = queue[idx]; queue = {c}; orig = queue; idx = 0; }
   void next() { if (idx >= 0) start(idx + 1 < (int)queue.size() ? idx + 1 : (repeat == 1 ? 0 : -1)); }
   void prev() { if (idx >= 0) start(elapsed() > 4 ? idx : std::max(0, idx - 1)); }
   void seekBy(double d) {
@@ -1040,9 +1041,145 @@ static void npButton(const std::string& key, icons::Id id, int cx, int cy, int b
   } else if (fa > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, r, white, (int)(56 * fa));
   icon(id, cx, cy, iconSz, ic, iconAlpha);
 }
+// ---- time-based tweens with CSS-like cubic-bezier easing (the original animates the player with these)
+struct Tween {
+  float from = 0, to = 0, t0 = 0, dur = .4f, delay = 0, x1 = .2f, y1 = .8f, x2 = .2f, y2 = 1;
+  static float bez(float a, float b, float c, float d, float x) {
+    float lo = 0, hi = 1, t = x;
+    for (int i = 0; i < 22; i++) { t = (lo + hi) / 2; float u = 1 - t; float xt = 3 * u * u * t * a + 3 * u * t * t * c + t * t * t; if (xt < x) lo = t; else hi = t; }
+    float u = 1 - t; return 3 * u * t * u * b + 3 * u * t * t * d + t * t * t;
+  }
+  float get(float now) const { float p = (now - t0 - delay) / dur; if (p <= 0) return from; if (p >= 1) return to; return from + (to - from) * bez(x1, y1, x2, y2, p); }
+  void go(float target, float now, float duration, float dl = 0) { if (target == to) return; from = get(now); to = target; t0 = now; dur = duration; delay = dl; }
+};
+static Tween mkTween(float x1, float y1, float x2, float y2) { Tween t; t.x1 = x1; t.y1 = y1; t.x2 = x2; t.y2 = y2; return t; }
+static Tween qT = mkTween(.2f, .8f, .2f, 1), lT = mkTween(.22f, .8f, .24f, 1), lyT = mkTween(.2f, .8f, .2f, 1);
+static int npMode = 0;         // 0 player, 1 Up next unfolded, 2 lyrics
+static int npQ = 0; static float qScroll = 0, qTarget = 0;
+static float nowSec() { return SDL_GetTicks() / 1000.f; }
+static const int QH = 97, QLIST = 388, QHEAD = 63, QTOTAL = 451;
+static void qEnsure() {
+  int n = (int)player.queue.size();
+  if (npQ * QH < qTarget) qTarget = (float)(npQ * QH); else if ((npQ + 1) * QH > qTarget + QLIST) qTarget = (float)((npQ + 1) * QH - QLIST);
+  qTarget = std::max(0.f, std::min(qTarget, (float)std::max(0, n * QH - QLIST)));
+}
+static void lyAsk(const std::string& id, const std::string& artist, const std::string& title);
+static void setMode(int m) {
+  if (m == npMode) return;
+  npMode = m; float n = nowSec();
+  qT.go(m == 1 ? 1.f : 0.f, n, .45f); lT.go(m == 2 ? 1.f : 0.f, n, .75f);
+  if (m == 2) lyT.go(1, n, .65f, .25f); else lyT.go(0, n, .3f);
+  if (m != 1 && (npRow == 5 || npRow == 6)) { npRow = 2; npCol2 = 2; }
+  if (m == 1) {
+    npRow = 6; npQ = std::max(0, player.idx);
+    int cnt = (int)player.queue.size(); qTarget = (float)std::max(0, std::min((npQ - 1) * QH, std::max(0, cnt * QH - QLIST))); qScroll = qTarget;
+  }
+  if (m == 2) { const Song* s = player.cur(); if (s) lyAsk(s->id, s->artist, s->title); }
+}
+static void resetNpModes() { npMode = 0; qT = mkTween(.2f, .8f, .2f, 1); lT = mkTween(.22f, .8f, .24f, 1); lyT = mkTween(.2f, .8f, .2f, 1); }
+
+// ---- lyrics (OpenSubsonic getLyricsBySongId; falls back to plain getLyrics)
+struct LyLine { double t; std::string text; };
+struct Lyr { int state = 0; bool synced = false; double offset = 0; std::vector<LyLine> lines; };   // state: 1 loading, 2 ready, 3 none
+static std::map<std::string, Lyr> lyrics;
+static void lyAsk(const std::string& id, const std::string& artist, const std::string& title) {
+  auto& L = lyrics[id]; if (L.state) return; L.state = 1;
+  pool.push([id, artist, title] {
+    Lyr out; out.state = 3; std::string err;
+    J r = apiCall("getLyricsBySongId", "id=" + urlEnc(id), &err);
+    if (err.empty()) {
+      const J* pick = nullptr;
+      for (auto* l : r["lyricsList"]["structuredLyrics"].list()) { if (!pick) pick = l; if ((*l)["synced"].b) { pick = l; break; } }
+      if (pick) {
+        out.synced = (*pick)["synced"].b; out.offset = (*pick)["offset"].num() / 1000.0;
+        for (auto* ln : (*pick)["line"].list()) out.lines.push_back({(*ln)["start"].num() / 1000.0, (*ln)["value"].str()});
+      }
+    } else {
+      std::string e2; J r2 = apiCall("getLyrics", "artist=" + urlEnc(artist) + "&title=" + urlEnc(title), &e2);
+      std::string v = r2["lyrics"]["value"].str();
+      if (e2.empty() && !v.empty()) { std::istringstream ss(v); std::string ln; while (std::getline(ss, ln)) { if (!ln.empty() && ln.back() == '\r') ln.pop_back(); out.lines.push_back({0, ln}); } }
+    }
+    if (out.synced && out.lines.size() > 2) { bool z = true; for (auto& l : out.lines) if (l.t != 0) z = false; if (z) out.synced = false; }   // "synced" with every line at 0 is plain text
+    if (!out.lines.empty()) out.state = 2;
+    postMain([id, out] { lyrics[id] = out; });
+  });
+}
+struct LyRow { int kind; int i; std::vector<std::string> wrap; float y, h; double s, e; };   // kind 0 line, 1 dots, 2 hidden; i = line index, -1 intro
+struct LyView { std::string id; std::vector<LyRow> rows; float total = 0, scroll = 0; std::vector<float> on, past; };
+static LyView lyv;
+static const int LY_X = 817, LY_Y = 223, LY_W = 1045, LY_H = 656, LY_LH = 48;
+static void lyBuild(const Song& s, const Lyr& L) {
+  lyv = LyView(); lyv.id = s.id; float y = LY_H * 0.4f; Font* f = F(37, 2); double total = s.duration;
+  auto add = [&](LyRow r) { r.y = y; y += r.h; lyv.rows.push_back(std::move(r)); };
+  if (L.synced && !L.lines.empty() && L.lines[0].t - L.offset >= 3 && !L.lines[0].text.empty()) add({1, -1, {}, 0, 72, 0, L.lines[0].t - L.offset});
+  for (size_t i = 0; i < L.lines.size(); i++) {
+    double st = L.lines[i].t - L.offset, ge = i + 1 < L.lines.size() ? L.lines[i + 1].t - L.offset : total;
+    bool empty = L.lines[i].text.find_first_not_of(" \t") == std::string::npos;
+    if (L.synced && empty && ge - st >= 3) add({1, (int)i, {}, 0, 72, st, ge});
+    else if (L.synced && empty) add({2, (int)i, {}, 0, 0, 0, 0});
+    else { auto w = wrapText(f, L.lines[i].text, LY_W - 60, 6); if (w.empty()) w.push_back(""); float h = (float)w.size() * LY_LH + 17; add({0, (int)i, w, 0, h, 0, 0}); }
+  }
+  lyv.total = y + LY_H * 0.4f; lyv.on.assign(lyv.rows.size(), 0.f); lyv.past.assign(lyv.rows.size(), 0.f);
+}
+static void drawTextScaled(Font* f, const std::string& s, int x, int base, SDL_Color c, int alpha, float sc, float pivotY) {
+  Tex t = text(f, s, c, 0); if (!t.t) return;
+  float top0 = (float)(base - f->ascent - 1), y0 = pivotY + (top0 - pivotY) * sc;
+  SDL_Rect d{x, (int)y0, (int)(t.w * sc), (int)(t.h * sc)};
+  SDL_SetTextureAlphaMod(t.t, std::max(0, std::min(255, alpha))); SDL_RenderCopy(R, t.t, nullptr, &d);
+}
+static void drawLyrics(float dt, float alpha) {
+  const Song* s = player.cur(); if (!s || alpha <= 0.01f) return;
+  SDL_Color white{255, 255, 255, 255}; Font* f = F(37, 2);
+  auto it = lyrics.find(s->id);
+  if (it == lyrics.end() || it->second.state == 0) { lyAsk(s->id, s->artist, s->title); it = lyrics.find(s->id); }
+  Lyr& L = it->second;
+  if (L.state == 1 || L.state == 3 || L.lines.empty()) { drawText(F(26, 0), L.state == 3 ? "No lyrics for this song." : "Looking for lyrics\xE2\x80\xA6", LY_X, LY_Y + 70, white, LY_W, 0, (int)(180 * alpha)); return; }
+  if (lyv.id != s->id) lyBuild(*s, L);
+  double t = player.elapsed(), tt = t + L.offset;
+  int idx = -1;
+  if (L.synced) { int lo = 0, hi = (int)L.lines.size() - 1; while (lo <= hi) { int m = (lo + hi) / 2; if (L.lines[m].t <= tt) { idx = m; lo = m + 1; } else hi = m - 1; } }
+  // scroll: the current row is centred; plain lyrics drift down with the song
+  float target = 0;
+  if (!L.synced) { float d = s->duration > 0 ? (float)s->duration : 1; target = (float)std::min(1.0, t / d) * std::max(0.f, lyv.total - LY_H); }
+  else {
+    const LyRow* cr = nullptr;
+    for (auto& r : lyv.rows) if (r.i == idx && r.kind != 2) cr = &r;
+    if (!cr && idx < 0) for (auto& r : lyv.rows) if (r.kind == 1 && r.i == -1) cr = &r;
+    if (!cr) for (auto& r : lyv.rows) if (r.kind == 0) { cr = &r; break; }
+    if (cr) target = cr->y + cr->h / 2 - LY_H / 2.f;
+  }
+  float k = std::min(1.f, dt * 6.f); lyv.scroll += (target - lyv.scroll) * k;
+  SDL_Rect clip{LY_X - 30, LY_Y, LY_W + 60, LY_H}; SDL_RenderSetClipRect(R, &clip);
+  float ka = std::min(1.f, dt * 8.f);
+  for (size_t ri = 0; ri < lyv.rows.size(); ri++) {
+    LyRow& r = lyv.rows[ri]; if (r.kind == 2) continue;
+    float on = (L.synced && r.i == idx) || (L.synced && r.i == -1 && idx < 0) ? 1.f : 0.f, past = (L.synced && r.i >= 0 && r.i < idx) ? 1.f : 0.f;
+    lyv.on[ri] += (on - lyv.on[ri]) * ka; lyv.past[ri] += (past - lyv.past[ri]) * ka;
+    float yy = LY_Y + r.y - lyv.scroll; if (yy > LY_Y + LY_H || yy + r.h < LY_Y) continue;
+    float yc = yy + r.h / 2, tpos = (yc - LY_Y) / LY_H;
+    float mask = std::min(1.f, std::max(0.f, tpos / 0.14f)) * std::min(1.f, std::max(0.f, (1 - tpos) / 0.14f));
+    float o = lyv.on[ri], pa = lyv.past[ri];
+    if (r.kind == 0) {
+      float a = (0.38f + (0.26f - 0.38f) * pa); a = a + (1.f - a) * o; float sc = 1.f + 0.04f * o;
+      for (size_t j = 0; j < r.wrap.size(); j++) {
+        float top = yy + 8 + j * LY_LH; int base = (int)(top + (LY_LH - f->height) / 2.f + f->ascent);
+        drawTextScaled(f, r.wrap[j], LY_X, base, white, (int)(255 * a * mask * alpha), sc, yc);
+      }
+    } else {
+      double p = r.e > r.s ? (t - r.s) / (r.e - r.s) : 1; float rowA = (0.35f + 0.65f * o) * mask * alpha;
+      for (int d = 0; d < 3; d++) {
+        float lit = (float)std::min(1.0, std::max(0.0, (p - d / 3.0) / 0.08 + 0.0)); if (p < 0) lit = 0;
+        float da = 0.28f + 0.72f * lit, ds = 0.8f + 0.2f * lit; int sz = (int)(28 * ds);
+        rr(LY_X + 14 + d * 47 - sz / 2, (int)yc - sz / 2, sz, sz, sz / 2, white, (int)(255 * da * rowA));
+      }
+    }
+  }
+  SDL_RenderSetClipRect(R, nullptr);
+}
+
 static void drawNow(float dt) {
-  (void)dt;
   const Song* s = player.cur();
+  float now = nowSec(), q = qT.get(now), l = lT.get(now), lya = lyT.get(now);
   fillA(0, 0, W, H, {40, 40, 44, 255});
   Tex* c = s ? coverGet(s->cover, 640) : nullptr;
   if (c && c->blur) { SDL_Rect d{0, 0, W, H}; SDL_RenderCopy(R, c->blur, nullptr, &d); }
@@ -1053,41 +1190,85 @@ static void drawNow(float dt) {
     icon(icons::ChevDown, 56, 56, 34, white);
     addHit(16, 16, 80, 80, [] { npRow = -1; }); }
   if (!s) { drawText(F(36, 1), "Nothing is playing", W / 2, H / 2, white, 0, 1, 200); return; }
+  auto mx = [&](float a, float b) { return a + (b - a) * l; };
+  float sh = q * 238.5f;   // Up next unfolds in the middle of the column: the title moves up, the controls move down
+  float metaX = mx(998, 817), tY = mx(396 - sh, 121), aY = mx(442 - sh, 167), alY = mx(479 - sh, 204), metaW = mx(760, 1045);
+  float barY = mx(513 + sh, 906), barL = mx(1053, 158), barR = mx(1693, 1762), lblL = mx(998, 103), lblR = mx(1748, 1817);
+  float ctlY = mx(616 + sh, 991), actY = mx(727 + sh, 991);
   // the cover grows to full size when music plays and shrinks a little when paused, with a small bounce
   bool running = player.playing && !player.paused;
   float sc = spr("npart", running ? 1.0f : 0.86f, 170, 15);
   float pf = std::max(0.f, std::min(1.f, (sc - 0.86f) / 0.14f));
-  int aw = (int)(584 * sc), ax = 630 - aw / 2, ay = 557 - aw / 2;
+  int aw = (int)(584 * sc), ax = (int)(mx(630, 465) - aw / 2), ay = (int)(mx(557, 474) - aw / 2);
   shadowCss(ax, ay, aw, aw, 584, 584, 14, 36, (int)(89 * (1 - pf)));
   shadowCss(ax, ay, aw, aw, 584, 584, 30, 80, (int)(127 * pf));
   drawCover(s->cover, ax, ay, aw, aw, 640, false, 20);
-  drawText(F(44, 2), s->title, 998, 396, white, 760);
-  drawText(F(32, 0), s->artist, 998, 442, white, 760, 0, 190);
-  drawText(F(26, 0), s->album, 998, 479, white, 760, 0, 140);
+  drawText(F(44, 2), s->title, (int)metaX, (int)tY, white, (int)metaW);
+  drawText(F(32, 0), s->artist, (int)metaX, (int)aY, white, (int)metaW, 0, 190);
+  drawText(F(26, 0), s->album, (int)metaX, (int)alY, white, (int)metaW, 0, 140);
   double e = player.elapsed(); double d = s->duration > 0 ? s->duration : 1;
-  drawText(F(22, 0), mmss(e), 998, 520, white, 0, 0, 180); drawText(F(22, 0), mmss(d), 1748, 520, white, 0, 2, 180);
-  int bx = 1053, bw = 640, by = 506;
+  drawText(F(22, 0), mmss(e), (int)lblL, (int)barY + 7, white, 0, 0, 180); drawText(F(22, 0), mmss(d), (int)lblR, (int)barY + 7, white, 0, 2, 180);
+  int bx = (int)barL, bw = (int)(barR - barL), by = (int)barY - 7;
   float th = spr("npbar", npRow == 0 ? 21.f : 12.f, 520, 26);   // swells when focused, with a hint of overshoot
   int bh = std::max(4, (int)th); rr(bx, by + 7 - bh / 2, bw, bh, bh / 2, white, 64);
   int fw = (int)(bw * std::min(1.0, e / d)); if (fw > 0) rr(bx, by + 7 - bh / 2, std::max(fw, bh), bh, bh / 2, white, 255);
   addHit(bx, by - 14, bw, 40, [] { npRow = 0; });
   SDL_Color dim{255, 255, 255, 255};
-  struct B { icons::Id id; int x, box, sz; bool key, on; int a; };
+  struct B { icons::Id id; float nx; int box, sz; bool key, on; int a; };
   B bs[5] = {{icons::Shuffle, 1028, 50, 33, true, player.shuffle, 166}, {icons::Prev, 1174, 97, 69, false, false, 255},
              {player.paused || !player.playing ? icons::Play : icons::Pause, 1347, 113, 84, false, false, 255},
              {icons::Next, 1521, 97, 69, false, false, 255}, {player.repeat == 2 ? icons::Repeat1 : icons::Repeat, 1669, 50, 33, true, player.repeat != 0, 166}};
   for (int i = 0; i < 5; i++) {
-    npButton("c" + std::to_string(i), bs[i].id, bs[i].x, 616, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, bs[i].key, bs[i].on, dim, bs[i].a);
-    int ii = i; addHit(bs[i].x - 48, 568, 96, 96, [ii] { npRow = 1; npCol = ii; });
+    int x = (int)mx(bs[i].nx, 110 + (bs[i].nx - 1028) / 641.f * 580.f);
+    npButton("c" + std::to_string(i), bs[i].id, x, (int)ctlY, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, bs[i].key, bs[i].on, dim, bs[i].a);
+    int ii = i; addHit(x - 48, (int)ctlY - 48, 96, 96, [ii] { npRow = 1; npCol = ii; });
   }
   icons::Id ids[3] = {s->starred ? icons::HeartFill : icons::Heart, icons::Quote, icons::List};
-  int xs2[3] = {1027, 1099, 1171};
+  float nxs[3] = {1027, 1099, 1171}, lxs[3] = {1666, 1738, 1810};
   for (int i = 0; i < 3; i++) {
-    npButton("r" + std::to_string(i), ids[i], xs2[i], 727, 50, 33, npRow == 2 && npCol2 == i, i > 0, false, (i == 0 && s->starred) ? SDL_Color{255, 90, 110, 255} : white, 255);
-    int ii = i; addHit(xs2[i] - 36, 691, 72, 72, [ii] { npRow = 2; npCol2 = ii; });
+    int x = (int)mx(nxs[i], lxs[i]);
+    bool on = (i == 1 && npMode == 2) || (i == 2 && npMode == 1);
+    npButton("r" + std::to_string(i), ids[i], x, (int)actY, 50, 33, npRow == 2 && npCol2 == i, i > 0, on, (i == 0 && s->starred) ? SDL_Color{255, 90, 110, 255} : white, 255);
+    int ii = i; addHit(x - 36, (int)actY - 36, 72, 72, [ii] { npRow = 2; npCol2 = ii; });
   }
-  if (player.loading) drawText(F(24, 0), "Loading\xE2\x80\xA6", 998, 790, white, 0, 0, 180);
-  if (!player.error.empty()) drawText(F(24, 0), player.error, 998, 790, {255, 140, 150, 255}, 760);
+  if (player.loading) drawText(F(24, 0), "Loading\xE2\x80\xA6", (int)metaX, 790, white, 0, 0, 180);
+  if (!player.error.empty()) drawText(F(24, 0), player.error, (int)metaX, 830, {255, 140, 150, 255}, 760);
+
+  // Up next, unfolding between the title and the seek bar
+  if (q > 0.005f && npMode != 2) {
+    int n = (int)player.queue.size(); float qa = std::min(1.f, q * 3.3f);
+    int top = (int)alY + 32, hh = (int)(QTOTAL * q), lx = 998, lw = 760;
+    SDL_Rect clip{lx - 20, top, lw + 40, hh}; SDL_RenderSetClipRect(R, &clip);
+    drawText(F(24, 2), "Up next", lx + 13, top + 34, white, 0, 0, (int)(255 * qa));
+    { float fa = anim("npclear", npRow == 5); int cw = textW(F(22, 1), "Clear");
+      if (fa > 0.01f) rr(lx + lw - cw - 40, top + 6, cw + 32, 42, 10, white, (int)(56 * fa * qa));
+      drawText(F(22, 1), "Clear", lx + lw - 24, top + 35, white, 0, 2, (int)(204 * qa));
+      addHit(lx + lw - cw - 40, top + 6, cw + 32, 42, [] { npRow = 5; }); }
+    qScroll += (qTarget - qScroll) * std::min(1.f, dt * 14.f);
+    int lt = top + QHEAD; SDL_Rect clip2{lx - 20, lt, lw + 40, std::max(0, std::min(QLIST, hh - QHEAD))}; SDL_RenderSetClipRect(R, &clip2);
+    for (int i = 0; i < n; i++) {
+      int y = lt + i * QH - (int)qScroll; if (y > lt + QLIST || y + QH < lt) continue;
+      const Song& qs = player.queue[i]; bool cur = i == player.idx, past = i < player.idx;
+      float fa = anim("nq" + std::to_string(i), npRow == 6 && npQ == i); int al = (int)(255 * qa * (past ? 0.5f : 1.f));
+      if (fa > 0.01f) rr(lx + 3, y, lw - 6, QH, 10, white, (int)(51 * fa * qa));
+      drawCover(qs.cover, lx + 20, y + (QH - 64) / 2, 64, 64, 120, false, 6);
+      int tx = lx + 105, maxw = lw - 125 - 20;
+      drawText(F(23, 1), qs.title, tx, y + 43, white, maxw, 0, al);
+      if (cur) { int tw = std::min(textW(F(23, 1), qs.title), maxw); fillA(tx, y + 51, tw, 3, ACCENT, (int)(255 * qa)); }
+      drawText(F(20, 0), qs.artist, tx, y + 72, white, maxw, 0, (int)(153 * qa * (past ? 0.5f : 1.f)));
+      int ii = i, vis0 = std::max(y, lt), vis1 = std::min(y + QH, lt + QLIST);
+      if (vis1 > vis0) addHit(lx + 3, vis0, lw - 6, vis1 - vis0, [ii] { npRow = 6; npQ = ii; });
+    }
+    SDL_RenderSetClipRect(R, nullptr);
+    if (n == 0) drawText(F(24, 0), "Nothing is queued.", lx + 13, lt + 50, white, 0, 0, (int)(180 * qa));
+  }
+  // lyrics fade and slide in from the right once the pieces have moved
+  if (lya > 0.01f || npMode == 2) {
+    SDL_Rect vp; SDL_RenderGetViewport(R, &vp);
+    float dx = (1 - lya) * 52; SDL_Rect nv{vp.x + (int)dx, vp.y, vp.w, vp.h}; SDL_RenderSetViewport(R, &nv);
+    drawLyrics(dt, lya);
+    SDL_RenderSetViewport(R, &vp);
+  }
 }
 
 // ---------------------------------------------------------------- input
@@ -1235,24 +1416,57 @@ static void listenCmd(Cmd c) {
 static void nowCmd(Cmd c) {
   const Song* s = player.cur();
   if (!s && (c == Cmd::Ok || c == Cmd::Left || c == Cmd::Right)) c = Cmd::Back;
+  int N = (int)player.queue.size();
   switch (c) {
-    case Cmd::Back: npOpen = false; break;
-    case Cmd::Up: if (!s) { npOpen = false; break; } if (npRow > -1) npRow--; break;
-    case Cmd::Down: if (!s) break; if (npRow < 2) npRow++; break;
+    case Cmd::Back:
+      if (npMode == 1) { setMode(0); npRow = 2; npCol2 = 2; } else npOpen = false;
+      break;
+    case Cmd::Up: case Cmd::Down: {
+      if (!s) { npOpen = false; break; }
+      int d = c == Cmd::Up ? -1 : 1;
+      if (npRow == 6) {
+        if (d < 0) { if (npQ > 0) { npQ--; qEnsure(); } else npRow = 5; }
+        else { if (npQ + 1 < N) { npQ++; qEnsure(); } else npRow = 0; }
+        break;
+      }
+      if (npMode == 1) {
+        if (npRow == 5 && d > 0) { if (N) { npRow = 6; npQ = std::min(N - 1, (int)(qTarget / QH)); } else npRow = 0; break; }
+        if (npRow == 0 && d < 0) { if (N) { npRow = 6; npQ = std::min(N - 1, (int)((qTarget + QLIST - 1) / QH)); } else npRow = 5; break; }
+        if (npRow == 5 && d < 0) { npRow = -1; break; }
+      }
+      if (npMode == 2) {
+        if (npRow == 2 && d < 0) { npRow = 0; break; }
+        if (npRow == 0 && d > 0) { npRow = 1; npCol = 2; break; }
+        if (npRow == 1 && d > 0) break;
+      }
+      int r = npRow + d; if (r > 2) r = 2; if (r < -1) r = -1; npRow = r;
+      break;
+    }
     case Cmd::Left:
-      if (npRow == 0) player.seekBy(-10); else if (npRow == 1 && npCol > 0) npCol--; else if (npRow == 2 && npCol2 > 0) npCol2--; break;
+      if (npRow == 0) player.seekBy(-10);
+      else if (npRow == 1 && npCol > 0) npCol--;
+      else if (npRow == 2 && npCol2 > 0) npCol2--;
+      else if (npRow == 2 && npMode == 2) { npRow = 1; npCol = 4; }
+      break;
     case Cmd::Right:
-      if (npRow == 0) player.seekBy(10); else if (npRow == 1 && npCol < 4) npCol++; else if (npRow == 2 && npCol2 < 2) npCol2++; break;
+      if (npRow == 0) player.seekBy(10);
+      else if (npRow == 1 && npCol < 4) npCol++;
+      else if (npRow == 1 && npMode == 2) { npRow = 2; npCol2 = 0; }
+      else if (npRow == 2 && npCol2 < 2) npCol2++;
+      break;
     case Cmd::Ok:
       if (npRow == -1) { npOpen = false; }
       else if (npRow == 0) player.toggle();
+      else if (npRow == 5) { player.clearQueue(); npQ = 0; qTarget = 0; npRow = N > 1 ? 6 : 5; }
+      else if (npRow == 6) { if (npQ >= 0 && npQ < N) player.start(npQ); }
       else if (npRow == 1) {
         if (npCol == 0) { player.setShuffle(!player.shuffle); }
         else if (npCol == 1) player.prev(); else if (npCol == 2) player.toggle(); else if (npCol == 3) player.next();
         else player.repeat = (player.repeat + 1) % 3;
       } else if (npRow == 2 && s) {
         if (npCol2 == 0) { if (player.idx >= 0) starSong(player.queue[player.idx]); }
-        else say(npCol2 == 1 ? "Lyrics are coming soon" : "The queue is coming soon");
+        else if (npCol2 == 1) setMode(npMode == 2 ? 0 : 2);
+        else setMode(npMode == 1 ? 0 : 1);
       }
       break;
     default: break;
@@ -1384,7 +1598,7 @@ int main(int argc, char** argv) {
       else drawLibView(lib, dt);
       drawNav(dt);
     }
-    npE += ((npOpen ? 1.f : 0.f) - npE) * std::min(1.0f, dt * 11); if (npOpen && npE > 0.998f) npE = 1; if (!npOpen && npE < 0.004f) npE = 0;
+    npE += ((npOpen ? 1.f : 0.f) - npE) * std::min(1.0f, dt * 11); if (npOpen && npE > 0.998f) npE = 1; if (!npOpen && npE < 0.004f) { npE = 0; if (npMode) resetNpModes(); }
     if (npE > 0) {   // the player slides up over the page like the original's panel
       if (npOpen) hits.clear();
       int dy = (int)((1 - npE) * H * 1.02f);
