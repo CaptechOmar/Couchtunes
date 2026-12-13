@@ -524,11 +524,11 @@ static void addToQueue(const Song& s) {
 
 enum Tab { T_LISTEN, T_NOW, T_LIB, T_FAV, T_SEARCH };
 static int tab = T_LISTEN, navSel = 0;
-static bool settingsOpen = false, loginOpen = false, signedIn = false; static int sRowS = 0, sColS = 0;
+static bool settingsOpen = false, loginOpen = false, signedIn = false, quitOpen = false, keysOpen = false; static int quitSel = 0; static int sRowS = 0, sColS = 0;
 static bool npOpen = false; static float npE = 0;
 static bool inNav = false, quitReq = false;
 
-enum class Cmd { None, Left, Right, Up, Down, Ok, Back, PlayPause, Next, Prev };
+enum class Cmd { None, Left, Right, Up, Down, Ok, Back, PlayPause, Next, Prev, Red };
 struct Hit { SDL_Rect r; std::function<void()> f; };
 static std::vector<Hit> hits;
 static void addHit(int x, int y, int w, int h, std::function<void()> f) { hits.push_back({{x, y, w, h}, std::move(f)}); }
@@ -1014,7 +1014,7 @@ static void drawFav(float dt) {
   else if (!S && !A && !B) { drawText(F(34, 1), "No favorites yet", 68, 290, TH.fg); drawText(F(26, 0), "Press the heart next to a song to keep it here.", 68, 336, TH.fg2); }
   if (S) {
     drawText(F(30, 2), "Songs", 68, 270 - sy, TH.fg);
-    int bx = 68 + textW(F(30, 2), "Songs") + 36;
+    int bx = W - 68 - 186 - 18 - 150;   // actions sit on the right, level with the "Songs" heading
     btn(bx, L.btnY - sy - 14, 150, 56, "Play", icons::Play, !inNav && favSec == 0 && favIdx == 0);
     btn(bx + 168, L.btnY - sy - 14, 186, 56, "Shuffle", icons::Shuffle, !inNav && favSec == 0 && favIdx == 1);
     addHit(bx, L.btnY - sy - 14, 150, 56, [] { favSec = 0; favIdx = 0; inNav = false; });
@@ -1347,6 +1347,8 @@ static std::string lastKey;
 static Cmd cmdOf(const SDL_Keysym& k) {
   lastKey = std::string(SDL_GetKeyName(k.sym)) + " (" + std::to_string((int)k.sym) + ")";
   if (k.scancode == SDL_SCANCODE_AC_BACK || (int)k.scancode == 482) return Cmd::Back;
+  { int sc = (int)k.scancode; if (sc == 398 || sc == 403 || k.sym == 403) return Cmd::Red; if (sc == 399 || sc == 404 || k.sym == 404) return Cmd::PlayPause;
+    if (sc == 400 || sc == 405 || k.sym == 405) return Cmd::Prev; if (sc == 401 || sc == 406 || k.sym == 406) return Cmd::Next; }
   switch (k.sym) {
     case SDLK_LEFT: return Cmd::Left; case SDLK_RIGHT: return Cmd::Right; case SDLK_UP: return Cmd::Up; case SDLK_DOWN: return Cmd::Down;
     case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SELECT: return Cmd::Ok;
@@ -1384,8 +1386,7 @@ static void navCmd(Cmd c) {
       break;
     case Cmd::Back:
       if (!pages.empty()) popPage();
-      else if (SDL_GetTicks() < exitArmUntil) quitReq = true;
-      else { exitArmUntil = SDL_GetTicks() + 2500; say("Press Back again to exit"); }
+      else { quitOpen = true; quitSel = 0; }
       break;
     default: break;
   }
@@ -1942,6 +1943,7 @@ static void drawSearch(float dt) {
 
 
 static void setupViews();
+static void modalBtn(int x, int y, int w, int h, const std::string& label, bool foc, const std::string& key, float e);
 // ---------------------------------------------------------------- settings
 static void applyTheme(bool dark) { darkTheme = dark; setTheme(dark); makeBackground(); stateSave(); }
 struct Chip { std::string label, sub; int val; };
@@ -1966,15 +1968,16 @@ static void signOut() {
   signedIn = false; loginOpen = true; tab = T_LISTEN; navSel = 0; inNav = false;
 }
 static void settingsCmd(Cmd c) {
-  auto cols = [&](int r) { return r == 4 ? 2 : (int)settingChips(r).size(); };
+  auto cols = [&](int r) { return r == 4 ? 2 : r < 0 ? 1 : (int)settingChips(r).size(); };
   switch (c) {
     case Cmd::Back: settingsOpen = false; break;
-    case Cmd::Up: if (sRowS > 0) { sRowS--; sColS = std::min(sColS, cols(sRowS) - 1); } break;
+    case Cmd::Up: if (sRowS > -1) { sRowS--; sColS = sRowS < 0 ? 0 : std::min(sColS, cols(sRowS) - 1); } break;
     case Cmd::Down: if (sRowS < 4) { sRowS++; sColS = std::min(sColS, cols(sRowS) - 1); } break;
     case Cmd::Left: if (sColS > 0) sColS--; break;
     case Cmd::Right: if (sColS + 1 < cols(sRowS)) sColS++; break;
     case Cmd::Ok:
-      if (sRowS < 4) { auto ch = settingChips(sRowS); if (sColS < (int)ch.size()) settingSet(sRowS, ch[sColS].val); }
+      if (sRowS < 0) { keysOpen = true; }
+      else if (sRowS < 4) { auto ch = settingChips(sRowS); if (sColS < (int)ch.size()) settingSet(sRowS, ch[sColS].val); }
       else if (sColS == 0) signOut(); else settingsOpen = false;
       break;
     default: break;
@@ -2015,17 +2018,78 @@ static void drawSettings(float dt) {
   std::string acct = "Signed in as " + cfg.user + (cfg.server.empty() ? "" : " on " + cfg.server) + ".";
   drawText(F(22, 0), acct, px + 48, py + 700, TH.fg2, pw - 96, 0, a255);
   const char* bl[2] = {"Sign out", "Done"};
-  for (int i = 0; i < 2; i++) {
-    int bw = 240, bh = 70, bx = px + pw - 48 - (2 - i) * bw - (1 - i) * 0 - (i == 0 ? 14 : 0) + (i == 1 ? 0 : 0), by = py + 740;
-    bx = px + pw - 48 - bw * (2 - i) - 14 * (1 - i);
-    bool foc = settingsOpen && sRowS == 4 && sColS == i; float fa = anim("setbtn" + std::to_string(i), foc);
-    int gx = (int)(bw * 0.035f * fa), gy = (int)(bh * 0.035f * fa);
-    rr(bx, by, bw, bh, 18, TH.btn, (int)((darkTheme ? 70 : 60) * (1 - fa) * e));
-    if (fa > 0.01f) { shadowCss(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, (int)(bw * 1.07f), (int)(bh * 1.07f), 10, 26, (int)(77 * fa * e)); rr(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, 18, {255, 255, 255, 255}, (int)(255 * fa * e)); }
-    SDL_Color tc = fa > 0.5f ? SDL_Color{29, 29, 31, 255} : (i == 0 ? SDL_Color{230, 50, 70, 255} : TH.fg);
-    drawText(F(27, 2), bl[i], bx + bw / 2, by + 45, tc, 0, 1, a255);
-    int ii = i; addHit(bx, by, bw, bh, [ii] { sRowS = 4; sColS = ii; });
+  { int gap = 31, bw = (pw - 96 - gap) / 2, bh = 72, by = py + 740;
+    for (int i = 0; i < 2; i++) modalBtn(px + 48 + i * (bw + gap), by, bw, bh, bl[i], settingsOpen && !keysOpen && sRowS == 4 && sColS == i, "setbtn" + std::to_string(i), e);
+    for (int i = 0; i < 2; i++) { int ii = i; addHit(px + 48 + i * (bw + gap), by, bw, bh, [ii] { sRowS = 4; sColS = ii; }); } }
+  { int kw = 230, kh = 64, kx = px + pw - 48 - kw, ky = py + 50; bool kf = settingsOpen && !keysOpen && sRowS < 0; float fa = anim("kbtn", kf);
+    int gx = (int)(kw * 0.04f * fa), gy = (int)(kh * 0.04f * fa);
+    if (fa > 0.01f) shadowCss(kx - gx, ky - gy, kw + 2 * gx, kh + 2 * gy, (int)(kw * 1.08f), (int)(kh * 1.08f), 10, 28, (int)(90 * fa * e));
+    rr(kx - gx, ky - gy, kw + 2 * gx, kh + 2 * gy, 14, SDL_Color{17, 17, 17, 255}, (int)(255 * (1 - fa) * e));
+    if (fa > 0.01f) rr(kx - gx, ky - gy, kw + 2 * gx, kh + 2 * gy, 14, {255, 255, 255, 255}, (int)(255 * fa * e));
+    SDL_Color tc = fa > 0.5f ? SDL_Color{17, 17, 17, 255} : SDL_Color{255, 255, 255, 255};
+    drawText(F(26, 2), "Shortcuts", kx + kw / 2, ky + 42, tc, 0, 1, a255);
+    addHit(kx, ky, kw, kh, [] { sRowS = -1; sColS = 0; }); }
+}
+
+// the original's quit/settings button: soft grey, and the focused one lifts to white
+static void modalBtn(int x, int y, int w, int h, const std::string& label, bool foc, const std::string& key, float e) {
+  float fa = anim(key, foc);
+  int gx = (int)(w * 0.035f * fa), gy = (int)(h * 0.035f * fa);
+  rr(x, y, w, h, 14, TH.btn, (int)((darkTheme ? 70 : 60) * (1 - fa) * e));
+  if (fa > 0.01f) { shadowCss(x - gx, y - gy, w + 2 * gx, h + 2 * gy, (int)(w * 1.07f), (int)(h * 1.07f), 10, 28, (int)(90 * fa * e)); rr(x - gx, y - gy, w + 2 * gx, h + 2 * gy, 14, {255, 255, 255, 255}, (int)(255 * fa * e)); }
+  SDL_Color tc = fa > 0.5f ? SDL_Color{17, 17, 17, 255} : TH.fg;
+  drawText(F(27, 2), label, x + w / 2, y + h / 2 + 10, tc, 0, 1, (int)(255 * e));
+}
+
+// ---------------------------------------------------------------- quit prompt
+static void quitCmd(Cmd c) {
+  switch (c) {
+    case Cmd::Left: quitSel = 0; break; case Cmd::Right: quitSel = 1; break;
+    case Cmd::Back: quitOpen = false; break;
+    case Cmd::Ok: if (quitSel == 1) quitReq = true; else quitOpen = false; break;
+    default: break;
   }
+}
+static void drawQuit(float dt) {
+  (void)dt; float e = anim("quitopen", quitOpen); if (e < 0.01f && !quitOpen) return;
+  if (quitOpen) hits.clear();
+  fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(128 * e));
+  int pw = 760, ph = 330, px = (W - pw) / 2, py = (H - ph) / 2 + (int)((1 - e) * 30);
+  shadowCss(px, py, pw, ph, pw, ph, 26, 70, (int)(115 * e));
+  rr(px, py, pw, ph, 22, darkTheme ? SDL_Color{28, 28, 30, 255} : SDL_Color{255, 255, 255, 255}, (int)(255 * e));
+  addHit(px, py, pw, ph, [] {});
+  drawText(F(38, 2), "Quit Couchtunes?", px + 48, py + 86, TH.fg, 0, 0, (int)(255 * e));
+  drawText(F(25, 0), "Do you want to close the app, or go back to your music?", px + 48, py + 140, TH.fg2, pw - 96, 0, (int)(255 * e));
+  int gap = 31, bw = (pw - 96 - gap) / 2, bh = 72, by = py + ph - 48 - bh;
+  const char* bl[2] = {"Cancel", "Quit"};
+  for (int i = 0; i < 2; i++) { modalBtn(px + 48 + i * (bw + gap), by, bw, bh, bl[i], quitOpen && quitSel == i, "quitb" + std::to_string(i), e); int ii = i; addHit(px + 48 + i * (bw + gap), by, bw, bh, [ii] { quitSel = ii; }); }
+}
+
+// ---------------------------------------------------------------- shortcuts (TV remote)
+static void keysCmd(Cmd c) { if (c == Cmd::Back || c == Cmd::Ok) keysOpen = false; }
+static void drawKeys(float dt) {
+  (void)dt; float e = anim("keysopen", keysOpen); if (e < 0.01f && !keysOpen) return;
+  if (keysOpen) hits.clear();
+  fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(128 * e));
+  int pw = 1180, ph = 800, px = (W - pw) / 2, py = (H - ph) / 2 + (int)((1 - e) * 30); int a = (int)(255 * e);
+  shadowCss(px, py, pw, ph, pw, ph, 26, 70, (int)(115 * e));
+  rr(px, py, pw, ph, 22, darkTheme ? SDL_Color{28, 28, 30, 255} : SDL_Color{255, 255, 255, 255}, a);
+  addHit(px, py, pw, ph, [] {});
+  drawText(F(38, 2), "Shortcuts", px + 48, py + 86, TH.fg, 0, 0, a);
+  int y = py + 150;
+  drawText(F(20, 2), "COLORED BUTTONS", px + 52, y, TH.fg2, 0, 0, a); y += 10;
+  struct Cb { const char* l; SDL_Color c; const char* d; } cb[4] = {{"R", {216, 58, 52, 255}, "Open or close Now Playing"}, {"G", {46, 164, 79, 255}, "Play / pause"}, {"Y", {233, 180, 0, 255}, "Previous song"}, {"B", {47, 111, 228, 255}, "Next song"}};
+  for (auto& k : cb) { y += 50; SDL_Rect d{px + 52, y - 36, 44, 44}; rr(d.x, d.y, d.w, d.h, 22, k.c, a); drawText(F(22, 2), k.l, d.x + 22, d.y + 30, {255, 255, 255, 255}, 0, 1, a); drawText(F(27, 0), k.d, px + 124, y - 2, TH.fg, 0, 0, a); }
+  y += 50; drawText(F(20, 2), "OTHER BUTTONS", px + 52, y, TH.fg2, 0, 0, a); y += 10;
+  struct Pb { const char* l1; const char* l2; const char* d; } pb[4] = {{"Arrows", "OK", "Move the focus, choose"}, {"Back", "", "Go back, close a window"}, {"\xE2\x97\x80\xE2\x97\x80", "\xE2\x96\xB6\xE2\x96\xB6", "Previous / next song"}, {"\xE2\x97\x80", "\xE2\x96\xB6", "On the seek bar: back / forward"}};
+  for (auto& k : pb) {
+    y += 50; int x = px + 52;
+    for (const char* l : {k.l1, k.l2}) { if (!*l) continue; int w = std::max(96, textW(F(22, 2), l) + 40); rr(x, y - 38, w, 48, 12, TH.btn, 80); drawText(F(22, 2), l, x + w / 2, y - 4, TH.fg, 0, 1, a); x += w + 12; }
+    drawText(F(27, 0), k.d, px + 124 + 190, y - 2, TH.fg, 0, 0, a);
+  }
+  drawText(F(21, 0), "The colored buttons work on every page.", px + 52, py + ph - 128, TH.fg2, pw - 104, 0, a);
+  modalBtn(px + 48, py + ph - 48 - 72, pw - 96, 72, "Done", keysOpen, "keysdone", e);
+  addHit(px + 48, py + ph - 120, pw - 96, 72, [] {});
 }
 
 // ---------------------------------------------------------------- sign in (server, user, password and the on-screen keyboard)
@@ -2105,9 +2169,12 @@ static void drawLogin(float dt) {
 }
 
 static void doCmd(Cmd c) {
+  if (c == Cmd::Red) { if (quitOpen || keysOpen || loginOpen || settingsOpen) return; if (npOpen) npOpen = false; else { setTab(T_NOW); } return; }
   if (c == Cmd::PlayPause) { player.toggle(); return; }
   if (c == Cmd::Next) { player.next(); return; }
   if (c == Cmd::Prev) { player.prev(); return; }
+  if (quitOpen) { quitCmd(c); return; }
+  if (keysOpen) { keysCmd(c); return; }
   if (loginOpen) { loginCmd(c); return; }
   if (settingsOpen) { settingsCmd(c); return; }
   if (npOpen) { nowCmd(c); return; }
@@ -2194,12 +2261,11 @@ int main(int argc, char** argv) {
   while (!quitReq) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_QUIT) { if (!pages.empty() || npOpen || !inNav) { hits.clear(); doCmd(Cmd::Back); } else if (SDL_GetTicks() < exitArmUntil) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
+      if (e.type == SDL_QUIT) { if (quitOpen) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
       else if (e.type == SDL_KEYDOWN) {
         if (e.key.keysym.sym == SDLK_BACKSPACE && tab == T_SEARCH && pages.empty() && !npOpen) { sqBack(); continue; }
         Cmd c = cmdOf(e.key.keysym);
-        if (c == Cmd::Back && e.key.keysym.sym == SDLK_ESCAPE && inNav && pages.empty() && !npOpen) quitReq = true;
-        else { hits.clear(); if (c == Cmd::None) { if (getenv("COUCHTUNES_DEBUG")) say("Unmapped key: " + lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode)); continue; } doCmd(c); }
+        { hits.clear(); if (c == Cmd::None) { if (getenv("COUCHTUNES_DEBUG")) say("Unmapped key: " + lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode)); continue; } doCmd(c); }
       } else if (e.type == SDL_TEXTINPUT && tab == T_SEARCH && pages.empty() && !npOpen) { sq += e.text.text; typed(); sRow = 0;
       } else if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) {
         int ww = W, wh = H; SDL_GetWindowSize(win, &ww, &wh); if (ww < 1) ww = W; if (wh < 1) wh = H;
@@ -2264,6 +2330,7 @@ int main(int argc, char** argv) {
     }
     if (loginOpen) { hits.clear(); SDL_RenderCopy(R, bgTex, nullptr, nullptr); drawLogin(dt); }
     else drawSettings(dt);
+    drawKeys(dt); drawQuit(dt);
     if (splashTex) {   // same red note splash the TV shows while launching, held a moment, then fading out
       float t = (SDL_GetTicks() - splashT0) / 1000.f, a = t < 0.9f ? 1.f : 1.f - (t - 0.9f) / 0.4f;
       if (a <= 0) { SDL_DestroyTexture(splashTex); splashTex = nullptr; }
