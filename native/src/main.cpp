@@ -761,11 +761,11 @@ static void drawSongRow(const Song& s, int x, int y, int w, int h, bool foc, int
     if (playingNow) { rr(ax, cy - 29, 58, 58, 6, {0, 0, 0, 255}, 110); drawEq(ax + 29, cy, {255, 255, 255, 255}); }
     tx = x + 102 - (int)(8 * fa);
   }
-  int right = x + w - (num >= 0 ? 55 : 48);
+  int right = x + w - (num >= 0 ? 55 : 48); int pRight = x + w - 52 - (int)(6 * fa);
   drawText(F(26, 0), s.title, tx, cy - 2, playingNow ? ACCENT : tc, (showAlbum ? 520 : right - tx - 260));
   drawText(F(21, 0), s.artist, tx, cy + 26, sc, showAlbum ? 520 : right - tx - 260);
   if (showAlbum) drawText(F(24, 0), s.album, x + 674, cy + 8, TH.fg2, 450);
-  int px = right - 4 - 62, hx = px - 62, dx = hx - 42;
+  int px = pRight, hx = px - 62, dx = hx - 42;
   drawText(F(24, 0), mmss(s.duration), dx, cy + 8, TH.fg2, 0, 2);
   bool hf = foc && heartFocus == 1, pf2 = foc && heartFocus == 2;
   if (hf) rr(hx - 26, cy - 26, 52, 52, 14, {0, 0, 0, 255}, 22);
@@ -879,15 +879,18 @@ static void drawLibView(LibView& v, float dt) {
       drawText(F(25, 1), SORT_NAMES[s.sort], bx + 26, by + 39, tc, bw - 90); icon(icons::ChevDown, bx + bw - 34, by + bh / 2, 26, tc);
       addHit(bx, by, bw, bh, [&v] { v.sortFocus = true; v.grid = true; inNav = false; });
       SDL_RenderSetClipRect(R, nullptr);
-      if (v.sortOpen) {
-        int mw = 370, ih = 62, mh = 5 * ih + 20, mx = bx, my = by + bh + 10;
-        shadowCss(mx, my, mw, mh, mw, mh, 14, 40, 90); rr(mx, my, mw, mh, 20, darkTheme ? SDL_Color{52, 52, 58, 255} : SDL_Color{250, 250, 252, 255}, 255);
+      float me = anim("sortmenu", v.sortOpen);
+      if (me > 0.01f) {
+        int mw = 370, ih = 62, mh = 5 * ih + 20, mx = bx, my = by + bh + 10 - (int)((1 - me) * 18); int ma = (int)(255 * me);
+        shadowCss(mx, my, mw, mh, mw, mh, 14, 40, (int)(90 * me)); rr(mx, my, mw, mh, 20, darkTheme ? SDL_Color{52, 52, 58, 255} : SDL_Color{250, 250, 252, 255}, ma);
+        static float hy = 0; float ty = (float)(my + 10 + v.sortSel * ih);
+        if (me < 0.2f || fabsf(ty - hy) > 400) hy = ty; hy += (ty - hy) * std::min(1.f, gdt * 20.f);
+        rr(mx + 10, (int)hy, mw - 20, ih - 4, 12, darkTheme ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(26 * me));
         for (int i = 0; i < 5; i++) {
-          int iy = my + 10 + i * ih; bool f2 = v.sortSel == i; float fi = anim("sorti" + std::to_string(i), f2);
-          if (fi > 0.01f) rr(mx + 10, iy, mw - 20, ih - 4, 12, darkTheme ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(24 * fi));
-          drawText(F(25, i == s.sort ? 2 : 0), SORT_NAMES[i], mx + 32, iy + 38, TH.fg, mw - 90);
+          int iy = my + 10 + i * ih;
+          drawText(F(25, i == s.sort ? 2 : 0), SORT_NAMES[i], mx + 32 + (int)((1 - me) * 10), iy + 38, TH.fg, mw - 90, 0, ma);
           if (i == s.sort) icon(icons::Check, mx + mw - 38, iy + (ih - 4) / 2, 24, ACCENT);
-          int ii = i; addHit(mx + 10, iy, mw - 20, ih - 4, [&v, ii] { v.sortSel = ii; });
+          int ii = i; if (v.sortOpen) addHit(mx + 10, iy, mw - 20, ih - 4, [&v, ii] { v.sortSel = ii; });
         }
       }
     }
@@ -1268,22 +1271,24 @@ static void drawNow(float dt) {
     bool have = false; float tx = 0, ty = 0, tw_ = 0, th_ = 0; bool keyOn = false;
     if (npRow == 1 && npCol >= 0 && npCol < 5) { have = true; tx = (float)cxs[npCol]; ty = ctlY; tw_ = th_ = (float)bs[npCol].box; keyOn = bs[npCol].key && bs[npCol].on; }
     else if (npRow == 2 && npCol2 >= 0 && npCol2 < 3) { have = true; tx = (float)axs[npCol2]; ty = actY; tw_ = th_ = 50; keyOn = npCol2 > 0 && ((npCol2 == 1 && npMode == 2) || (npCol2 == 2 && npMode == 1)); }
-    static float hl[4]; static bool hlInit = false; static float hlA = 0;
-    if (have) {
-      if (!hlInit || hlA < 0.03f) { hl[0] = tx; hl[1] = ty; hl[2] = tw_; hl[3] = th_; hlInit = true; }
-      float k = 1.f - expf(-std::min(dt, 0.05f) * 16.f);   // eased follow with a little lag between the sides, so it stretches like a liquid
-      static float vx = 0, vw = 0, vy = 0, vh = 0;
-      float st = std::min(dt, 0.033f);
-      vx += ((tx - hl[0]) * 520 - vx * 30) * st; hl[0] += vx * st;
-      vw += ((tw_ - hl[2]) * 520 - vw * 30) * st; hl[2] += vw * st;
-      vy += ((ty - hl[1]) * 520 - vy * 30) * st; hl[1] += vy * st;
-      vh += ((th_ - hl[3]) * 520 - vh * 30) * st; hl[3] += vh * st; (void)k;
+    // water-drop: the highlight on the button we left shrinks away while a new one swells on the button we land on
+    static float cur[4] = {0, 0, 0, 0}, prv[4] = {0, 0, 0, 0}; static int curId = -2; static bool curShow = false, prvShow = false; static float prog = 1;
+    int id = have ? npRow * 10 + (npRow == 1 ? npCol : npCol2) : -1;
+    bool show = have && !keyOn;
+    if (id != curId) {
+      for (int i = 0; i < 4; i++) prv[i] = cur[i];
+      prvShow = curShow; curId = id; prog = 0;
     }
-    float target = have && !keyOn ? 1.f : 0.f; hlA += (target - hlA) * std::min(1.f, dt * 14.f);
-    if (hlA > 0.01f && hlInit) {
-      float w = std::max(20.f, hl[2]), h = std::max(20.f, hl[3]);
-      rr((int)(hl[0] - w / 2), (int)(hl[1] - h / 2), (int)w, (int)h, (int)(0.2f * std::min(w, h)), white, (int)(56 * hlA));
-    }
+    if (have) { cur[0] = tx; cur[1] = ty; cur[2] = tw_; cur[3] = th_; }
+    curShow = show;
+    prog = std::min(1.f, prog + std::min(dt, 0.05f) / 0.30f);
+    float e1 = 1.f - powf(1.f - prog, 3.f), e0 = 1.f - e1;
+    auto drop = [&](float* r, float sc, int al) {
+      float w = r[2] * sc, h = r[3] * sc; if (w < 2 || al <= 0) return;
+      rr((int)(r[0] - w / 2), (int)(r[1] - h / 2), (int)w, (int)h, (int)(0.2f * std::min(w, h)), white, al);
+    };
+    if (prvShow && prog < 1.f) drop(prv, e0 * e0 * (3 - 2 * e0) , 56);
+    if (curShow) drop(cur, e1, 56);
   }
   for (int i = 0; i < 5; i++) {
     int x = cxs[i];
@@ -1736,29 +1741,34 @@ static int kbHandle(Cmd c) {
   return 0;
 }
 static void drawKeyboard(int sy, bool active, std::function<void(int, int)> onHit) {
-  auto rows = kbRows(); auto rc = kbRects(rows); int focR = -1, focC = -1;
+  auto rows = kbRows(); auto rc = kbRects(rows);
+  std::vector<std::array<int, 3>> up;   // keys that are focused (or easing out of focus), drawn on top
   for (int r = 0; r < (int)rows.size(); r++) for (int k = 0; k < (int)rows[r].size(); k++) {
     const Key& key = rows[r][k]; SDL_Rect q = rc[r][k]; q.y -= sy;
     bool foc = active && kr == r && kc == k;
-    if (foc) { focR = r; focC = k; }
+    float fa = anim("kb" + std::to_string(r) + "_" + std::to_string(k) + (skLayout ? "a" : "q"), foc);
     int rr_ = r, kk = k; addHit(q.x, q.y, q.w, q.h, [onHit, rr_, kk] { onHit(rr_, kk); });
-    if (foc) continue;
+    if (fa > 0.01f) up.push_back({r, k, (int)(fa * 1000)});
+    if (fa > 0.5f) continue;
     bool on = key.act == "caps" && skCaps;
-    if (!key.plain) rr(q.x, q.y, q.w, q.h, 11, on ? TH.fg : TH.btn, on ? 255 : (darkTheme ? 70 : 60));
+    if (!key.plain) rr(q.x, q.y, q.w, q.h, 11, on ? TH.fg : TH.btn, (int)((on ? 255 : (darkTheme ? 70 : 60)) * (1 - fa * 2)));
     SDL_Color tc = on ? (TH.fg.r < 128 ? SDL_Color{255, 255, 255, 255} : SDL_Color{29, 29, 31, 255}) : (key.plain ? TH.fg2 : TH.fg);
+    tc.a = (Uint8)(255 * (1 - fa * 2));
     if (key.hasIc) icon(key.ic, q.x + q.w / 2, q.y + q.h / 2, 30, tc);
-    else if (key.fn) drawText(F(22, 2), key.label, q.x + q.w / 2, q.y + q.h / 2 + 8, tc, 0, 1);
-    else drawText(F(33, 1), key.label, q.x + q.w / 2, q.y + q.h / 2 + 12, tc, 0, 1);
+    else if (key.fn) drawText(F(22, 2), key.label, q.x + q.w / 2, q.y + q.h / 2 + 8, tc, 0, 1, tc.a);
+    else drawText(F(33, 1), key.label, q.x + q.w / 2, q.y + q.h / 2 + 12, tc, 0, 1, tc.a);
   }
-  if (focR >= 0) {
-    const Key& key = rows[focR][focC]; SDL_Rect q = rc[focR][focC]; q.y -= sy;
-    int gx = (int)(q.w * 0.14f), gy = (int)(q.h * 0.14f);
+  std::sort(up.begin(), up.end(), [](auto& a, auto& b) { return a[2] < b[2]; });
+  for (auto& u : up) {
+    float fa = u[2] / 1000.f; const Key& key = rows[u[0]][u[1]]; SDL_Rect q = rc[u[0]][u[1]]; q.y -= sy;
+    int gx = (int)(q.w * 0.14f * fa), gy = (int)(q.h * 0.14f * fa);
     SDL_Rect b{q.x - gx, q.y - gy, q.w + 2 * gx, q.h + 2 * gy};
-    shadowCss(b.x, b.y, b.w, b.h, b.w, b.h, 8, 22, 89); rr(b.x, b.y, b.w, b.h, 14, {255, 255, 255, 255}, 255);
-    SDL_Color tc{17, 17, 17, 255};
-    if (key.hasIc) icon(key.ic, b.x + b.w / 2, b.y + b.h / 2, 38, tc);
-    else if (key.fn) drawText(F(26, 2), key.label, b.x + b.w / 2, b.y + b.h / 2 + 9, tc, 0, 1);
-    else drawText(F(40, 1), key.label, b.x + b.w / 2, b.y + b.h / 2 + 14, tc, 0, 1);
+    shadowCss(b.x, b.y, b.w, b.h, b.w, b.h, 8, 22, (int)(89 * fa)); rr(b.x, b.y, b.w, b.h, 14, {255, 255, 255, 255}, (int)(255 * std::min(1.f, fa * 1.6f)));
+    SDL_Color tc{17, 17, 17, 255}; int ta = (int)(255 * std::min(1.f, std::max(0.f, fa * 2 - 0.4f)));
+    bool on = key.act == "caps" && skCaps; (void)on;
+    if (key.hasIc) icon(key.ic, b.x + b.w / 2, b.y + b.h / 2, (int)(30 + 8 * fa), tc);
+    else if (key.fn) drawText(F(26, 2), key.label, b.x + b.w / 2, b.y + b.h / 2 + 9, tc, 0, 1, ta);
+    else drawText(F(40, 1), key.label, b.x + b.w / 2, b.y + b.h / 2 + 14, tc, 0, 1, ta);
   }
 }
 static void searchCmd(Cmd c) {
@@ -1977,13 +1987,13 @@ static void drawSettings(float dt) {
   fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(110 * e));
   int px = 410, pw = 1100, py = 60 + (int)((1 - e) * 40), ph = 860; int a255 = (int)(255 * e);
   shadowCss(px, py, pw, ph, pw, ph, 20, 60, (int)(100 * e));
-  rr(px, py, pw, ph, 30, darkTheme ? SDL_Color{44, 44, 50, 255} : SDL_Color{250, 250, 252, 255}, a255);
+  rr(px, py, pw, ph, 26, darkTheme ? SDL_Color{28, 28, 30, 255} : SDL_Color{255, 255, 255, 255}, a255);
   addHit(px, py, pw, ph, [] {});
   drawText(F(40, 2), "Settings", px + 48, py + 84, TH.fg, 0, 0, a255);
-  static const char* heads[4] = {"Appearance", "Streaming quality", "Skip back", "Skip forward"};
+  static const char* heads[4] = {"APPEARANCE", "STREAMING QUALITY", "SKIP BACK", "SKIP FORWARD"};
   static const int hy[4] = {150, 290, 430, 550}, cy0[4] = {168, 308, 448, 568}, chh[4] = {80, 80, 64, 64};
   for (int r = 0; r < 4; r++) {
-    drawText(F(24, 2), heads[r], px + 48, py + hy[r], TH.fg2, 0, 0, a255);
+    drawText(F(20, 2), heads[r], px + 52, py + hy[r], TH.fg2, 0, 0, a255);
     auto ch = settingChips(r); int n = (int)ch.size(), iw = pw - 96, gap = 14, cw = (iw - gap * (n - 1)) / n;
     for (int i = 0; i < n; i++) {
       int cx = px + 48 + i * (cw + gap), cy = py + cy0[r], h = chh[r];
@@ -1992,11 +2002,13 @@ static void drawSettings(float dt) {
       int gx = (int)(cw * 0.03f * fa), gy = (int)(h * 0.05f * fa);
       if (fa > 0.01f) { shadowCss(cx - gx, cy - gy, cw + 2 * gx, h + 2 * gy, (int)(cw * 1.06f), (int)(h * 1.1f), 10, 26, (int)(77 * fa * e)); }
       SDL_Color bg = sel ? TH.fg : TH.btn; int ba = sel ? 255 : (darkTheme ? 70 : 60);
-      rr(cx - gx, cy - gy, cw + 2 * gx, h + 2 * gy, 16, bg, (int)(ba * (1 - fa) * e));
+      rr(cx - gx, cy - gy, cw + 2 * gx, h + 2 * gy, 12, bg, (int)(ba * (1 - fa) * e));
       if (fa > 0.01f) rr(cx - gx, cy - gy, cw + 2 * gx, h + 2 * gy, 16, {255, 255, 255, 255}, (int)(255 * fa * e));
       SDL_Color tc = fa > 0.5f ? SDL_Color{29, 29, 31, 255} : (sel ? (TH.fg.r < 128 ? SDL_Color{255, 255, 255, 255} : SDL_Color{29, 29, 31, 255}) : TH.fg);
-      if (ch[i].sub.empty()) drawText(F(26, 2), ch[i].label, cx + cw / 2, cy + h / 2 + 9, tc, 0, 1, a255);
-      else { drawText(F(26, 2), ch[i].label, cx + cw / 2, cy + 36, tc, 0, 1, a255); drawText(F(19, 0), ch[i].sub, cx + cw / 2, cy + 62, tc, 0, 1, (int)(170 * e)); }
+      int lx = cx + 26;
+      if (sel) { icon(icons::Check, lx + 10, cy + (ch[i].sub.empty() ? h / 2 : 34), 22, tc); lx += 34; }
+      if (ch[i].sub.empty()) drawText(F(27, 2), ch[i].label, lx, cy + h / 2 + 9, tc, 0, 0, a255);
+      else { drawText(F(27, 2), ch[i].label, lx, cy + 42, tc, 0, 0, a255); drawText(F(19, 0), ch[i].sub, cx + 26, cy + 68, fa > 0.5f ? SDL_Color{85, 85, 85, 255} : tc, cw - 40, 0, (int)(sel || fa > 0.5f ? 190 : 150 * e)); }
       int rr2 = r, ii = i; addHit(cx, cy, cw, h, [rr2, ii] { sRowS = rr2; sColS = ii; });
     }
   }
@@ -2172,6 +2184,8 @@ int main(int argc, char** argv) {
   if (haveCfg) { signedIn = true; setupViews(); }
   else { loginOpen = true; lf[0] = "http://"; }
 
+  SDL_Texture* splashTex = nullptr; Uint32 splashT0 = SDL_GetTicks();
+  if (!getenv("COUCHTUNES_NOSPLASH")) { SDL_Surface* sf = IMG_Load((fontDir + "splash.png").c_str()); if (sf) { splashTex = SDL_CreateTextureFromSurface(R, sf); SDL_FreeSurface(sf); } }
   std::vector<std::string> steps;
   if (script) { std::stringstream ss(script); std::string t; while (std::getline(ss, t, ',')) steps.push_back(t); }
   size_t stepAt = 0; int lastStepFrame = 0;
@@ -2250,6 +2264,11 @@ int main(int argc, char** argv) {
     }
     if (loginOpen) { hits.clear(); SDL_RenderCopy(R, bgTex, nullptr, nullptr); drawLogin(dt); }
     else drawSettings(dt);
+    if (splashTex) {   // same red note splash the TV shows while launching, held a moment, then fading out
+      float t = (SDL_GetTicks() - splashT0) / 1000.f, a = t < 0.9f ? 1.f : 1.f - (t - 0.9f) / 0.4f;
+      if (a <= 0) { SDL_DestroyTexture(splashTex); splashTex = nullptr; }
+      else { SDL_SetTextureAlphaMod(splashTex, (Uint8)(255 * a)); SDL_SetTextureBlendMode(splashTex, SDL_BLENDMODE_BLEND); SDL_RenderCopy(R, splashTex, nullptr, nullptr); }
+    }
     if (SDL_GetTicks() < toastUntil) {
       int tw = textW(F(26, 1), toast) + 60; rr((W - tw) / 2, 940, tw, 64, 32, {30, 30, 32, 255}, 230); drawText(F(26, 1), toast, W / 2, 981, {255, 255, 255, 255}, 0, 1);
     }

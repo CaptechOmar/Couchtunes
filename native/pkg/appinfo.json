@@ -9,5 +9,6 @@
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "iconColor": "#121214",
+  "splashBackground": "splash.png",
   "requiredMemory": 200
 }
