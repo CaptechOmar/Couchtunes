@@ -423,6 +423,7 @@ static void drawCover(const std::string& id, int x, int y, int w, int h, int siz
 
 // ---------------------------------------------------------------- player
 
+static int setQuality = 320, setSkipB = 10, setSkipF = 10;   // streaming bitrate (0 = original), skip seconds
 struct Player {
   std::vector<Song> queue, orig; int idx = -1;
   Mix_Music* mus = nullptr; std::string data;
@@ -465,7 +466,7 @@ struct Player {
     int my = ++token; std::string id = queue[i].id;
     pool.push([this, my, id] {
       std::string body; long code = 0;
-      bool ok = httpGet(apiUrl("stream", "id=" + urlEnc(id) + "&format=mp3&maxBitRate=320"), body, &code);
+      bool ok = httpGet(apiUrl("stream", "id=" + urlEnc(id) + (setQuality ? "&format=mp3&maxBitRate=" + std::to_string(setQuality) : std::string("&format=raw"))), body, &code);
       postMain([this, my, ok, code, body = std::move(body)]() mutable {
         if (my != token) return;
         loading = false;
@@ -511,14 +512,21 @@ static void starSong(Song& s) {
   for (auto& q : player.queue) if (q.id == s.id) q.starred = s.starred;
 }
 
+static std::string toast; static Uint32 toastUntil = 0;
+static void say(const std::string& s) { toast = s; toastUntil = SDL_GetTicks() + 2400; }
+static void addToQueue(const Song& s) {
+  if (player.queue.empty() || player.idx < 0) { player.play({s}, 0); return; }
+  player.queue.push_back(s); if (!player.orig.empty()) player.orig.push_back(s);
+  say("Added to Up next");
+}
+
 // ---------------------------------------------------------------- UI state
 
 enum Tab { T_LISTEN, T_NOW, T_LIB, T_FAV, T_SEARCH };
 static int tab = T_LISTEN, navSel = 0;
+static bool settingsOpen = false, loginOpen = false, signedIn = false; static int sRowS = 0, sColS = 0;
 static bool npOpen = false; static float npE = 0;
 static bool inNav = false, quitReq = false;
-static std::string toast; static Uint32 toastUntil = 0;
-static void say(const std::string& s) { toast = s; toastUntil = SDL_GetTicks() + 2400; }
 
 enum class Cmd { None, Left, Right, Up, Down, Ok, Back, PlayPause, Next, Prev };
 struct Hit { SDL_Rect r; std::function<void()> f; };
@@ -530,14 +538,16 @@ struct Row { std::string title; std::shared_ptr<CardFeed> feed; float x = 0; };
 static std::vector<Row> rows; static int lr = 0, lc = 0; static float listenScroll = 0;
 
 // ---- Library and Favorites
-struct Section { std::string label, genre; char type; std::shared_ptr<CardFeed> cf; std::shared_ptr<SongFeed> sf; };
-struct LibView { bool fav = false; std::vector<Section> secs; int side = 0; bool grid = false; int sel = 0, col = 0; float scroll = 0, sideScroll = 0; };
+struct Section { std::string label, genre; char type; std::shared_ptr<CardFeed> cf; std::shared_ptr<SongFeed> sf; int sort = 0; };
+static const char* SORT_KEYS[5] = {"newest", "alphabeticalByName", "alphabeticalByArtist", "frequent", "random"};
+static const char* SORT_NAMES[5] = {"Recently added", "Title", "Artist", "Most played", "Random"};
+struct LibView { bool sortFocus = false, sortOpen = false; int sortSel = 0; bool fav = false; std::vector<Section> secs; int side = 0; bool grid = false; int sel = 0, col = 0; float scroll = 0, sideScroll = 0; };
 static LibView lib, fav;
 static void ensureSection(LibView& v, int i) {
   Section& s = v.secs[i];
   if (s.cf || s.sf) return;
   switch (s.type) {
-    case 'a': s.cf = v.fav ? starredCards(false) : albumFeed("newest"); break;
+    case 'a': s.cf = v.fav ? starredCards(false) : albumFeed(SORT_KEYS[s.sort]); break;
     case 'r': s.cf = v.fav ? starredCards(true) : artistFeed(); break;
     case 's': s.sf = v.fav ? starredSongs() : songFeed(); break;
     case 'p': s.cf = playlistFeed(); break;
@@ -755,11 +765,13 @@ static void drawSongRow(const Song& s, int x, int y, int w, int h, bool foc, int
   drawText(F(26, 0), s.title, tx, cy - 2, playingNow ? ACCENT : tc, (showAlbum ? 520 : right - tx - 260));
   drawText(F(21, 0), s.artist, tx, cy + 26, sc, showAlbum ? 520 : right - tx - 260);
   if (showAlbum) drawText(F(24, 0), s.album, x + 674, cy + 8, TH.fg2, 450);
-  int hx = right - 4 - 62, dx = hx - 42;
+  int px = right - 4 - 62, hx = px - 62, dx = hx - 42;
   drawText(F(24, 0), mmss(s.duration), dx, cy + 8, TH.fg2, 0, 2);
-  bool hf = foc && heartFocus == 1;
+  bool hf = foc && heartFocus == 1, pf2 = foc && heartFocus == 2;
   if (hf) rr(hx - 26, cy - 26, 52, 52, 14, {0, 0, 0, 255}, 22);
+  if (pf2) rr(px - 26, cy - 26, 52, 52, 14, {0, 0, 0, 255}, 22);
   icon(s.starred ? icons::HeartFill : icons::Heart, hx, cy, 32, s.starred ? ACCENT : sc);
+  icon(icons::Plus, px, cy, 30, sc);
 }
 
 struct Az { std::vector<int> row, col, grp, gStart; std::vector<std::string> gl; int rows = 0; };
@@ -854,8 +866,31 @@ static void drawLibView(LibView& v, float dt) {
     SDL_RenderSetClipRect(R, nullptr);
   } else if (s.cf) {
     bool isRound = s.type == 'r';
-    drawGrid(s.cf->items, s.cf, 500, 233, 5, 276, 359, 250, v.sel, v.grid && !inNav, v.scroll, dt, s.label, 500, 110,
+    drawGrid(s.cf->items, s.cf, 500, 233, 5, 276, 359, 250, v.sel, v.grid && !inNav && !v.sortFocus && !v.sortOpen, v.scroll, dt, s.label, 500, 110,
              [&v](int i) { v.grid = true; v.sel = i; inNav = false; }, isRound && !v.fav);
+    if (s.type == 'a' && !v.fav) {   // sort drop-down, level with the title
+      int bx = 1480, by = 142 - (int)v.scroll, bw = 370, bh = 60;
+      float fa = anim("sortbtn", v.sortFocus && !inNav && !v.sortOpen);
+      SDL_Rect clipS{480, 110, W - 480, H - 110}; SDL_RenderSetClipRect(R, &clipS);
+      int gx = (int)(bw * 0.035f * fa), gy = (int)(bh * 0.035f * fa);
+      rr(bx, by, bw, bh, 16, TH.btn, (int)((darkTheme ? 70 : 60) * (1 - fa)));
+      if (fa > 0.01f) { shadowCss(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, (int)(bw * 1.07f), (int)(bh * 1.07f), 10, 28, (int)(77 * fa)); rr(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, 16, TH.focus, (int)(255 * fa)); }
+      SDL_Color tc = fa > 0.5f ? TH.focusText : TH.fg;
+      drawText(F(25, 1), SORT_NAMES[s.sort], bx + 26, by + 39, tc, bw - 90); icon(icons::ChevDown, bx + bw - 34, by + bh / 2, 26, tc);
+      addHit(bx, by, bw, bh, [&v] { v.sortFocus = true; v.grid = true; inNav = false; });
+      SDL_RenderSetClipRect(R, nullptr);
+      if (v.sortOpen) {
+        int mw = 370, ih = 62, mh = 5 * ih + 20, mx = bx, my = by + bh + 10;
+        shadowCss(mx, my, mw, mh, mw, mh, 14, 40, 90); rr(mx, my, mw, mh, 20, darkTheme ? SDL_Color{52, 52, 58, 255} : SDL_Color{250, 250, 252, 255}, 255);
+        for (int i = 0; i < 5; i++) {
+          int iy = my + 10 + i * ih; bool f2 = v.sortSel == i; float fi = anim("sorti" + std::to_string(i), f2);
+          if (fi > 0.01f) rr(mx + 10, iy, mw - 20, ih - 4, 12, darkTheme ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(24 * fi));
+          drawText(F(25, i == s.sort ? 2 : 0), SORT_NAMES[i], mx + 32, iy + 38, TH.fg, mw - 90);
+          if (i == s.sort) icon(icons::Check, mx + mw - 38, iy + (ih - 4) / 2, 24, ACCENT);
+          int ii = i; addHit(mx + 10, iy, mw - 20, ih - 4, [&v, ii] { v.sortSel = ii; });
+        }
+      }
+    }
   }
   if (!status.empty()) drawText(F(24, 0), status, 500, 1040, SDL_Color{250, 36, 60, 255}, W - 560);
 }
@@ -1014,7 +1049,7 @@ static void favCmd(Cmd c) {
   bool grid = favSec >= 2;
   switch (c) {
     case Cmd::Left: if (favSec == 0) { if (favIdx > 0) favIdx--; } else if (favSec == 1) { if (favCol > 0) favCol--; } else if (favIdx % FAV_COLS) favIdx--; break;
-    case Cmd::Right: if (favSec == 0) { if (favIdx < 1) favIdx++; } else if (favSec == 1) { if (favCol < 1) favCol++; } else if (favIdx % FAV_COLS < FAV_COLS - 1 && favIdx + 1 < n) favIdx++; break;
+    case Cmd::Right: if (favSec == 0) { if (favIdx < 1) favIdx++; } else if (favSec == 1) { if (favCol < 2) favCol++; } else if (favIdx % FAV_COLS < FAV_COLS - 1 && favIdx + 1 < n) favIdx++; break;
     case Cmd::Up: {
       favCol = 0;
       if (favSec == 1 && favIdx > 0) { favIdx--; break; }
@@ -1036,7 +1071,7 @@ static void favCmd(Cmd c) {
     }
     case Cmd::Ok:
       if (favSec == 0) { if (!favd.songs.empty()) player.play(favd.songs, favIdx ? (int)(player.rng() % favd.songs.size()) : 0, favIdx == 1); }
-      else if (favSec == 1) { if (favCol == 1) starSong(favd.songs[favIdx]); else player.play(std::vector<Song>(favd.songs.begin() + favIdx, favd.songs.end()), 0); }
+      else if (favSec == 1) { if (favCol == 2) addToQueue(favd.songs[favIdx]); else if (favCol == 1) starSong(favd.songs[favIdx]); else player.play(std::vector<Song>(favd.songs.begin() + favIdx, favd.songs.end()), 0); }
       else openCard(favSec == 2 ? favd.albums[favIdx] : favd.artists[favIdx]);
       break;
     case Cmd::Back: inNav = true; break;
@@ -1336,7 +1371,7 @@ static void navCmd(Cmd c) {
     case Cmd::Right: if (navSel < 5) navSel++; break;
     case Cmd::Down: case Cmd::Ok:
       if (navSel == 4) { pages.clear(); setTab(T_SEARCH); inNav = false; break; }
-      if (c == Cmd::Ok && navSel >= 5) { say("Settings are coming soon"); break; }
+      if (c == Cmd::Ok && navSel >= 5) { settingsOpen = true; sRowS = 0; sColS = 0; break; }
       if (c == Cmd::Down && navSel >= 5) break;
       if (navSel == T_NOW) { setTab(T_NOW); break; }
       if (navSel < 4 && (c == Cmd::Ok || navSel != tab || !pages.empty())) { if (navSel != tab || c == Cmd::Ok) pages.clear(); setTab(navSel); }
@@ -1372,11 +1407,11 @@ static void pageCmd(Page& p, Cmd c) {
     case Cmd::Up: if (p.focus >= 3) p.focus--; else if (p.focus == 2) p.focus = 0; else inNav = true; p.col = 0; break;
     case Cmd::Down: if (p.focus < 2 && n) p.focus = 2; else if (p.focus >= 2 && p.focus - 2 + 1 < n) p.focus++; p.col = 0; break;
     case Cmd::Left: if (p.focus == 1) p.focus = 0; else if (p.focus >= 2 && p.col > 0) p.col--; else if (p.focus >= 2) {} break;
-    case Cmd::Right: if (p.focus == 0) p.focus = 1; else if (p.focus >= 2 && p.col < 1) p.col++; break;
+    case Cmd::Right: if (p.focus == 0) p.focus = 1; else if (p.focus >= 2 && p.col < 2) p.col++; break;
     case Cmd::Ok:
       if (p.focus == 0) playFromPage(p, false);
       else if (p.focus == 1) playFromPage(p, true);
-      else if (p.focus >= 2 && p.focus - 2 < n) { if (p.col == 1) starSong(p.songs[p.focus - 2]); else player.play(p.songs, p.focus - 2); }
+      else if (p.focus >= 2 && p.focus - 2 < n) { if (p.col == 2) addToQueue(p.songs[p.focus - 2]); else if (p.col == 1) starSong(p.songs[p.focus - 2]); else player.play(p.songs, p.focus - 2); }
       break;
     case Cmd::Back: popPage(); break;
     default: break;
@@ -1402,12 +1437,39 @@ static void libCmd(LibView& v, Cmd c) {
       case Cmd::Up: if (v.sel > 0) v.sel--; else inNav = true; v.col = 0; break;
       case Cmd::Down: if (v.sel + 1 < n) v.sel++; v.col = 0; break;
       case Cmd::Left: if (v.col > 0) v.col--; else v.grid = false; break;
-      case Cmd::Right: if (v.col < 1) v.col++; break;
-      case Cmd::Ok: if (v.sel < n) { if (v.col == 1) starSong(s.sf->items[v.sel]); else player.play(std::vector<Song>(s.sf->items.begin() + v.sel, s.sf->items.end()), 0); } break;
+      case Cmd::Right: if (v.col < 2) v.col++; break;
+      case Cmd::Ok: if (v.sel < n) { if (v.col == 2) addToQueue(s.sf->items[v.sel]); else if (v.col == 1) starSong(s.sf->items[v.sel]); else player.play(std::vector<Song>(s.sf->items.begin() + v.sel, s.sf->items.end()), 0); } break;
       case Cmd::Back: v.grid = false; break;
       default: break;
     }
     return;
+  }
+  auto sortApply = [&](int k) {
+    v.sortOpen = false; if (k == s.sort) return; s.sort = k; s.cf = albumFeed(SORT_KEYS[k]); feedMore(s.cf); v.sel = 0; v.scroll = 0;
+  };
+  if (s.type == 'a' && !v.fav) {
+    if (v.sortOpen) {
+      switch (c) {
+        case Cmd::Up: if (v.sortSel > 0) v.sortSel--; break;
+        case Cmd::Down: if (v.sortSel < 4) v.sortSel++; break;
+        case Cmd::Ok: sortApply(v.sortSel); break;
+        case Cmd::Back: v.sortOpen = false; break;
+        default: break;
+      }
+      return;
+    }
+    if (v.sortFocus) {
+      switch (c) {
+        case Cmd::Ok: v.sortOpen = true; v.sortSel = s.sort; break;
+        case Cmd::Down: v.sortFocus = false; break;
+        case Cmd::Up: v.sortFocus = false; inNav = true; break;
+        case Cmd::Left: v.sortFocus = false; v.grid = false; break;
+        case Cmd::Back: v.sortFocus = false; v.grid = false; break;
+        default: break;
+      }
+      return;
+    }
+    if (c == Cmd::Up && v.sel < 5) { v.sortFocus = true; return; }
   }
   int cols = 5;
   if (s.type == 'r' && !v.fav && n) {
@@ -1478,13 +1540,13 @@ static void nowCmd(Cmd c) {
       break;
     }
     case Cmd::Left:
-      if (npRow == 0) player.seekBy(-10);
+      if (npRow == 0) player.seekBy(-setSkipB);
       else if (npRow == 1 && npCol > 0) npCol--;
       else if (npRow == 2 && npCol2 > 0) npCol2--;
       else if (npRow == 2 && npMode == 2) { npRow = 1; npCol = 4; }
       break;
     case Cmd::Right:
-      if (npRow == 0) player.seekBy(10);
+      if (npRow == 0) player.seekBy(setSkipF);
       else if (npRow == 1 && npCol < 4) npCol++;
       else if (npRow == 1 && npMode == 2) { npRow = 2; npCol2 = 0; }
       else if (npRow == 2 && npCol2 < 2) npCol2++;
@@ -1512,7 +1574,7 @@ static void nowCmd(Cmd c) {
 // ---------------------------------------------------------------- saved state (recent searches, keyboard layout), kept next to the config
 struct Recent { char kind = 'a'; std::string id, title, sub, cover; Song song; };
 static std::vector<Recent> recents; static int skLayout = 0;   // 0 QWERTY, 1 alphabetical
-static std::string statePathUsed;
+static std::string statePathUsed, savedTheme, savedLogin[3]; static bool savedLoginSet = false;
 static std::vector<std::string> stateDirs() {
   std::vector<std::string> d;
   if (!cfgPathUsed.empty()) { size_t k = cfgPathUsed.find_last_of('/'); d.push_back(k == std::string::npos ? "." : cfgPathUsed.substr(0, k)); }
@@ -1523,12 +1585,16 @@ static std::vector<std::string> stateDirs() {
   return d;
 }
 static std::string clean(std::string x) { for (auto& c : x) if (c == '\t' || c == '\n' || c == '\r') c = ' '; return x; }
+static bool stateOk = true;
 static void stateSave() {
   std::string out = "layout\t" + std::to_string(skLayout) + "\n";
+  out += std::string("set\ttheme\t") + (darkTheme ? "dark" : "light") + "\nset\tquality\t" + std::to_string(setQuality) + "\nset\tskipb\t" + std::to_string(setSkipB) + "\nset\tskipf\t" + std::to_string(setSkipF) + "\n";
+  if (savedLoginSet) out += "login\t" + clean(savedLogin[0]) + "\t" + clean(savedLogin[1]) + "\t" + clean(savedLogin[2]) + "\n";
   for (auto& r : recents) out += std::string("recent\t") + r.kind + "\t" + clean(r.id) + "\t" + clean(r.title) + "\t" + clean(r.sub) + "\t" + clean(r.cover) + "\t" + clean(r.song.artist) + "\t" + clean(r.song.album) + "\t" + clean(r.song.albumId) + "\t" + std::to_string(r.song.duration) + "\n";
   std::vector<std::string> tries; if (!statePathUsed.empty()) tries.push_back(statePathUsed);
   for (auto& d : stateDirs()) tries.push_back(d + "/couchtunes-native-state.txt");
-  for (auto& p : tries) { FILE* f = fopen(p.c_str(), "wb"); if (!f) continue; fwrite(out.data(), 1, out.size(), f); fclose(f); chmod(p.c_str(), 0644); statePathUsed = p; return; }
+  for (auto& p : tries) { FILE* f = fopen(p.c_str(), "wb"); if (!f) continue; fwrite(out.data(), 1, out.size(), f); fclose(f); chmod(p.c_str(), 0644); statePathUsed = p; stateOk = true; return; }
+  stateOk = false;
 }
 static void stateLoad() {
   std::string t;
@@ -1537,6 +1603,8 @@ static void stateLoad() {
   while (std::getline(ss, ln)) {
     std::vector<std::string> f; size_t st = 0; while (true) { size_t k = ln.find('\t', st); f.push_back(ln.substr(st, k == std::string::npos ? k : k - st)); if (k == std::string::npos) break; st = k + 1; }
     if (f[0] == "layout" && f.size() > 1) skLayout = atoi(f[1].c_str()) ? 1 : 0;
+    else if (f[0] == "set" && f.size() > 2) { if (f[1] == "theme") savedTheme = f[2]; else if (f[1] == "quality") setQuality = atoi(f[2].c_str()); else if (f[1] == "skipb") setSkipB = atoi(f[2].c_str()); else if (f[1] == "skipf") setSkipF = atoi(f[2].c_str()); }
+    else if (f[0] == "login" && f.size() > 3) { savedLogin[0] = f[1]; savedLogin[1] = f[2]; savedLogin[2] = f[3]; savedLoginSet = !f[1].empty() && !f[2].empty(); }
     else if (f[0] == "recent" && f.size() >= 10) { Recent r; r.kind = f[1].empty() ? 'a' : f[1][0]; r.id = f[2]; r.title = f[3]; r.sub = f[4]; r.cover = f[5]; r.song = {r.id, r.title, f[6], f[7], f[8], r.cover, atoi(f[9].c_str()), 0, false}; recents.push_back(r); }
   }
 }
@@ -1553,7 +1621,7 @@ static void pushRecentSong(const Song& s) {
 
 // ---------------------------------------------------------------- search (big field, on-screen keyboard, results, recents, browse categories)
 struct Key { std::string label, act; float w = 1; bool fn = false, plain = false; icons::Id ic = icons::Search; bool hasIc = false; };
-static std::string sq, sAsked; static Uint32 sTypedAt = 0;
+static std::string sq, sAsked; static Uint32 sTypedAt = 0; static std::string* kbTgt = &sq; static int kbY = 238;
 static int skMode = 0; static bool skCaps = false;     // 0 letters, 1 numbers and symbols, 2 Arabic
 static int sCard = 0, sSong = 0, sSongCol = 0, sRec = 0, sTile = 0;   // sRow: 0 keyboard, 1 artists, 2 albums, 3 songs, 4 recently searched, 5 browse categories
 struct SRes { std::string q; std::vector<Card> artists, albums; std::vector<Song> songs; };
@@ -1574,7 +1642,7 @@ static void searchGo(const std::string& q) {
   });
 }
 static void typed() { sTypedAt = SDL_GetTicks(); }
-static void sqBack() { while (!sq.empty() && (sq.back() & 0xC0) == 0x80) sq.pop_back(); if (!sq.empty()) sq.pop_back(); typed(); }
+static void sqBack() { std::string& T = *kbTgt; while (!T.empty() && (T.back() & 0xC0) == 0x80) T.pop_back(); if (!T.empty()) T.pop_back(); typed(); }
 static std::vector<std::string> splitCp(const std::string& s) { std::vector<std::string> o; for (size_t i = 0; i < s.size();) { unsigned char c = s[i]; size_t n = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2; o.push_back(s.substr(i, n)); i += n; } return o; }
 static std::vector<std::vector<Key>> kbRows() {
   auto chars = [](const std::vector<std::string>& v, bool plain = false) { std::vector<Key> r; for (auto& c : v) { Key k; k.label = c; k.act = c; k.plain = plain; r.push_back(k); } return r; };
@@ -1608,11 +1676,11 @@ static std::vector<std::vector<Key>> kbRows() {
   }
   return rows;
 }
-static const int KB_X = 414, KB_W = 1092, KB_Y = 238, KB_H = 57, KB_P = 64;
+static const int KB_X = 414, KB_W = 1092, KB_H = 57, KB_P = 64;
 static std::vector<std::vector<SDL_Rect>> kbRects(const std::vector<std::vector<Key>>& rows) {
   std::vector<std::vector<SDL_Rect>> out;
   for (size_t ri = 0; ri < rows.size(); ri++) {
-    auto& r = rows[ri]; std::vector<SDL_Rect> rr_; int y = KB_Y + (int)ri * KB_P;
+    auto& r = rows[ri]; std::vector<SDL_Rect> rr_; int y = kbY + (int)ri * KB_P;
     bool flow = ri == 0 || (skLayout && skMode != 1);
     if (flow) {   // keys sized to their label, centred (the function row, and the alphabetical layout)
       int total = 0; std::vector<int> ws;
@@ -1633,8 +1701,8 @@ static void keyPress(const Key& k) {
   if (k.act == "layout") { skLayout = !skLayout; stateSave(); kr = std::min(kr, (int)kbRows().size() - 1); return; }
   if (k.act == "caps") { skCaps = !skCaps; return; }
   if (k.act == "back") { sqBack(); return; }
-  if (k.act == "space") { if (!sq.empty() && sq.back() != ' ') { sq += ' '; typed(); } return; }
-  sq += k.act; typed(); if (skCaps) skCaps = false;
+  if (k.act == "space") { std::string& T = *kbTgt; if (!T.empty() && T.back() != ' ') { T += ' '; typed(); } return; }
+  *kbTgt += k.act; typed(); if (skCaps) skCaps = false;
 }
 static bool sHas(int row) {
   if (row == 0) return true;
@@ -1651,23 +1719,54 @@ static void openRecent(const Recent& r) {
   if (r.kind == 's') { player.play({r.song}, 0); pushRecentSong(r.song); return; }
   Card c{r.kind, r.id, r.title, r.sub.rfind("Album \xC2\xB7 ", 0) == 0 ? r.sub.substr(8) : "", r.cover}; openCard(c);
 }
-static void searchCmd(Cmd c) {
+// 0 handled, 1 left the keyboard upwards, 2 left it downwards, 3 Back
+static int kbHandle(Cmd c) {
   auto rows = kbRows(); auto rc = kbRects(rows);
+  kr = std::max(0, std::min(kr, (int)rows.size() - 1)); kc = std::max(0, std::min(kc, (int)rows[kr].size() - 1));
+  auto nearest = [&](int row) { int cx = rc[kr][kc].x + rc[kr][kc].w / 2, best = 0; for (int i = 0; i < (int)rc[row].size(); i++) if (abs(rc[row][i].x + rc[row][i].w / 2 - cx) < abs(rc[row][best].x + rc[row][best].w / 2 - cx)) best = i; return best; };
+  switch (c) {
+    case Cmd::Left: if (kc > 0) kc--; break;
+    case Cmd::Right: if (kc + 1 < (int)rows[kr].size()) kc++; break;
+    case Cmd::Up: if (kr > 0) { kc = nearest(kr - 1); kr--; } else return 1; break;
+    case Cmd::Down: if (kr + 1 < (int)rows.size()) { kc = nearest(kr + 1); kr++; } else return 2; break;
+    case Cmd::Ok: keyPress(rows[kr][kc]); break;
+    case Cmd::Back: return 3;
+    default: break;
+  }
+  return 0;
+}
+static void drawKeyboard(int sy, bool active, std::function<void(int, int)> onHit) {
+  auto rows = kbRows(); auto rc = kbRects(rows); int focR = -1, focC = -1;
+  for (int r = 0; r < (int)rows.size(); r++) for (int k = 0; k < (int)rows[r].size(); k++) {
+    const Key& key = rows[r][k]; SDL_Rect q = rc[r][k]; q.y -= sy;
+    bool foc = active && kr == r && kc == k;
+    if (foc) { focR = r; focC = k; }
+    int rr_ = r, kk = k; addHit(q.x, q.y, q.w, q.h, [onHit, rr_, kk] { onHit(rr_, kk); });
+    if (foc) continue;
+    bool on = key.act == "caps" && skCaps;
+    if (!key.plain) rr(q.x, q.y, q.w, q.h, 11, on ? TH.fg : TH.btn, on ? 255 : (darkTheme ? 70 : 60));
+    SDL_Color tc = on ? (TH.fg.r < 128 ? SDL_Color{255, 255, 255, 255} : SDL_Color{29, 29, 31, 255}) : (key.plain ? TH.fg2 : TH.fg);
+    if (key.hasIc) icon(key.ic, q.x + q.w / 2, q.y + q.h / 2, 30, tc);
+    else if (key.fn) drawText(F(22, 2), key.label, q.x + q.w / 2, q.y + q.h / 2 + 8, tc, 0, 1);
+    else drawText(F(33, 1), key.label, q.x + q.w / 2, q.y + q.h / 2 + 12, tc, 0, 1);
+  }
+  if (focR >= 0) {
+    const Key& key = rows[focR][focC]; SDL_Rect q = rc[focR][focC]; q.y -= sy;
+    int gx = (int)(q.w * 0.14f), gy = (int)(q.h * 0.14f);
+    SDL_Rect b{q.x - gx, q.y - gy, q.w + 2 * gx, q.h + 2 * gy};
+    shadowCss(b.x, b.y, b.w, b.h, b.w, b.h, 8, 22, 89); rr(b.x, b.y, b.w, b.h, 14, {255, 255, 255, 255}, 255);
+    SDL_Color tc{17, 17, 17, 255};
+    if (key.hasIc) icon(key.ic, b.x + b.w / 2, b.y + b.h / 2, 38, tc);
+    else if (key.fn) drawText(F(26, 2), key.label, b.x + b.w / 2, b.y + b.h / 2 + 9, tc, 0, 1);
+    else drawText(F(40, 1), key.label, b.x + b.w / 2, b.y + b.h / 2 + 14, tc, 0, 1);
+  }
+}
+static void searchCmd(Cmd c) {
   if (sRow == 0) {
-    kr = std::max(0, std::min(kr, (int)rows.size() - 1)); kc = std::max(0, std::min(kc, (int)rows[kr].size() - 1));
-    auto nearest = [&](int row) { int cx = rc[kr][kc].x + rc[kr][kc].w / 2, best = 0; for (int i = 0; i < (int)rc[row].size(); i++) if (abs(rc[row][i].x + rc[row][i].w / 2 - cx) < abs(rc[row][best].x + rc[row][best].w / 2 - cx)) best = i; return best; };
-    switch (c) {
-      case Cmd::Left: if (kc > 0) kc--; break;
-      case Cmd::Right: if (kc + 1 < (int)rows[kr].size()) kc++; break;
-      case Cmd::Up: if (kr > 0) { kc = nearest(kr - 1); kr--; } else inNav = true; break;
-      case Cmd::Down:
-        if (kr + 1 < (int)rows.size()) { kc = nearest(kr + 1); kr++; }
-        else for (int r = 1; r <= 5; r++) if (sHas(r)) { sRow = r; sCard = 0; sSong = 0; sSongCol = 0; sRec = 0; sTile = 0; break; }
-        break;
-      case Cmd::Ok: keyPress(rows[kr][kc]); break;
-      case Cmd::Back: if (!sq.empty()) { sq.clear(); typed(); } else inNav = true; break;
-      default: break;
-    }
+    int r = kbHandle(c);
+    if (r == 1) inNav = true;
+    else if (r == 2) { for (int q2 = 1; q2 <= 5; q2++) if (sHas(q2)) { sRow = q2; sCard = 0; sSong = 0; sSongCol = 0; sRec = 0; sTile = 0; break; } }
+    else if (r == 3) { if (!sq.empty()) { sq.clear(); typed(); } else inNav = true; }
     return;
   }
   int prev = 0, next = 6; for (int r = sRow - 1; r >= 1; r--) if (sHas(r)) { prev = r; break; } for (int r = sRow + 1; r <= 5; r++) if (sHas(r)) { next = r; break; }
@@ -1681,8 +1780,8 @@ static void searchCmd(Cmd c) {
       case Cmd::Up: if (sSong > 0) sSong--; else up(); sSongCol = 0; break;
       case Cmd::Down: if (sSong + 1 < n) sSong++; sSongCol = 0; break;
       case Cmd::Left: if (sSongCol > 0) sSongCol--; break;
-      case Cmd::Right: if (sSongCol < 1) sSongCol++; break;
-      case Cmd::Ok: if (sSong < n) { if (sSongCol == 1) starSong(sres.songs[sSong]); else { pushRecentSong(sres.songs[sSong]); player.play(std::vector<Song>(sres.songs.begin() + sSong, sres.songs.end()), 0); } } break;
+      case Cmd::Right: if (sSongCol < 2) sSongCol++; break;
+      case Cmd::Ok: if (sSong < n) { if (sSongCol == 2) addToQueue(sres.songs[sSong]); else if (sSongCol == 1) starSong(sres.songs[sSong]); else { pushRecentSong(sres.songs[sSong]); player.play(std::vector<Song>(sres.songs.begin() + sSong, sres.songs.end()), 0); } } break;
       default: break;
     }
     return;
@@ -1766,30 +1865,8 @@ static void drawSearch(float dt) {
     if (sq.empty()) drawText(F(48, 2), "Artists, Songs and More", 68 + 82, 176 - sy, TH.fg2, W - 300, 0, 200);
     else drawText(F(48, 2), sq, 68 + 82, 176 - sy, TH.fg, W - 300);
     if (foc && (SDL_GetTicks() / 530) % 2 == 0) { int tw = sq.empty() ? 0 : textW(F(48, 2), sq); if (tw > W - 300) tw = W - 300; fillA(68 + 82 + tw + 4, 130 - sy, 3, 54, TH.fg); } }
-  auto rows = kbRows(); auto rc = kbRects(rows); int focR = -1, focC = -1;
-  for (int r = 0; r < (int)rows.size(); r++) for (int k = 0; k < (int)rows[r].size(); k++) {
-    const Key& key = rows[r][k]; SDL_Rect q = rc[r][k]; q.y -= sy;
-    bool foc = sRow == 0 && !inNav && kr == r && kc == k;
-    if (foc) { focR = r; focC = k; }
-    int rr_ = r, kk = k; addHit(q.x, q.y, q.w, q.h, [rr_, kk] { sRow = 0; kr = rr_; kc = kk; inNav = false; });
-    if (foc) continue;
-    bool on = key.act == "caps" && skCaps;
-    if (!key.plain) rr(q.x, q.y, q.w, q.h, 11, on ? TH.fg : TH.btn, on ? 255 : (darkTheme ? 70 : 60));
-    SDL_Color tc = on ? (TH.fg.r < 128 ? SDL_Color{255, 255, 255, 255} : SDL_Color{29, 29, 31, 255}) : (key.plain ? TH.fg2 : TH.fg);
-    if (key.hasIc) icon(key.ic, q.x + q.w / 2, q.y + q.h / 2, 30, tc);
-    else if (key.fn) drawText(F(22, 2), key.label, q.x + q.w / 2, q.y + q.h / 2 + 8, tc, 0, 1);
-    else drawText(F(33, 1), key.label, q.x + q.w / 2, q.y + q.h / 2 + 12, tc, 0, 1);
-  }
-  if (focR >= 0) {
-    const Key& key = rows[focR][focC]; SDL_Rect q = rc[focR][focC]; q.y -= sy;
-    int gx = (int)(q.w * 0.14f), gy = (int)(q.h * 0.14f);
-    SDL_Rect b{q.x - gx, q.y - gy, q.w + 2 * gx, q.h + 2 * gy};
-    shadowCss(b.x, b.y, b.w, b.h, b.w, b.h, 8, 22, 89); rr(b.x, b.y, b.w, b.h, 14, {255, 255, 255, 255}, 255);
-    SDL_Color tc{17, 17, 17, 255};
-    if (key.hasIc) icon(key.ic, b.x + b.w / 2, b.y + b.h / 2, 38, tc);
-    else if (key.fn) drawText(F(26, 2), key.label, b.x + b.w / 2, b.y + b.h / 2 + 9, tc, 0, 1);
-    else drawText(F(40, 1), key.label, b.x + b.w / 2, b.y + b.h / 2 + 14, tc, 0, 1);
-  }
+  kbTgt = &sq; kbY = 238;
+  drawKeyboard(sy, sRow == 0 && !inNav, [](int r, int k) { sRow = 0; kr = r; kc = k; inNav = false; });
   if (!showRes) {
     if (!recents.empty()) {
       animCtx = 7300; drawText(F(30, 2), "Recently searched", 68, secY[4] + 18 - sy, TH.fg);
@@ -1853,10 +1930,174 @@ static void drawSearch(float dt) {
   SDL_RenderSetClipRect(R, nullptr);
 }
 
+
+static void setupViews();
+// ---------------------------------------------------------------- settings
+static void applyTheme(bool dark) { darkTheme = dark; setTheme(dark); makeBackground(); stateSave(); }
+struct Chip { std::string label, sub; int val; };
+static std::vector<Chip> settingChips(int row) {
+  if (row == 0) return {{"Light", "Bright background", 0}, {"Dark", "Easy on the eyes", 1}};
+  if (row == 1) return {{"Original", "No conversion", 0}, {"High", "MP3 320 kbps", 320}, {"Medium", "MP3 192 kbps", 192}, {"Low", "MP3 128 kbps", 128}};
+  if (row == 2 || row == 3) return {{"5 s", "", 5}, {"10 s", "", 10}, {"15 s", "", 15}, {"20 s", "", 20}};
+  return {};
+}
+static int settingCur(int row) { return row == 0 ? (darkTheme ? 1 : 0) : row == 1 ? setQuality : row == 2 ? setSkipB : setSkipF; }
+static void settingSet(int row, int v) {
+  if (row == 0) { applyTheme(v == 1); return; }
+  if (row == 1) { setQuality = v; say("Quality applies from the next track"); }
+  else if (row == 2) setSkipB = v; else setSkipF = v;
+  stateSave();
+}
+static void signOut() {
+  player.stopMusic(); player.queue.clear(); player.orig.clear(); player.idx = -1;
+  npOpen = false; resetNpModes(); pages.clear(); settingsOpen = false;
+  rows.clear(); lib.secs.clear(); fav.secs.clear(); favd = FavData(); lyrics.clear(); sres = SRes(); sq.clear(); sAsked.clear(); sGenres.clear();
+  savedLoginSet = false; stateSave();
+  signedIn = false; loginOpen = true; tab = T_LISTEN; navSel = 0; inNav = false;
+}
+static void settingsCmd(Cmd c) {
+  auto cols = [&](int r) { return r == 4 ? 2 : (int)settingChips(r).size(); };
+  switch (c) {
+    case Cmd::Back: settingsOpen = false; break;
+    case Cmd::Up: if (sRowS > 0) { sRowS--; sColS = std::min(sColS, cols(sRowS) - 1); } break;
+    case Cmd::Down: if (sRowS < 4) { sRowS++; sColS = std::min(sColS, cols(sRowS) - 1); } break;
+    case Cmd::Left: if (sColS > 0) sColS--; break;
+    case Cmd::Right: if (sColS + 1 < cols(sRowS)) sColS++; break;
+    case Cmd::Ok:
+      if (sRowS < 4) { auto ch = settingChips(sRowS); if (sColS < (int)ch.size()) settingSet(sRowS, ch[sColS].val); }
+      else if (sColS == 0) signOut(); else settingsOpen = false;
+      break;
+    default: break;
+  }
+}
+static void drawSettings(float dt) {
+  (void)dt;
+  float e = anim("setopen", settingsOpen); if (e < 0.01f && !settingsOpen) return;
+  if (settingsOpen) hits.clear();
+  fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(110 * e));
+  int px = 410, pw = 1100, py = 60 + (int)((1 - e) * 40), ph = 860; int a255 = (int)(255 * e);
+  shadowCss(px, py, pw, ph, pw, ph, 20, 60, (int)(100 * e));
+  rr(px, py, pw, ph, 30, darkTheme ? SDL_Color{44, 44, 50, 255} : SDL_Color{250, 250, 252, 255}, a255);
+  addHit(px, py, pw, ph, [] {});
+  drawText(F(40, 2), "Settings", px + 48, py + 84, TH.fg, 0, 0, a255);
+  static const char* heads[4] = {"Appearance", "Streaming quality", "Skip back", "Skip forward"};
+  static const int hy[4] = {150, 290, 430, 550}, cy0[4] = {168, 308, 448, 568}, chh[4] = {80, 80, 64, 64};
+  for (int r = 0; r < 4; r++) {
+    drawText(F(24, 2), heads[r], px + 48, py + hy[r], TH.fg2, 0, 0, a255);
+    auto ch = settingChips(r); int n = (int)ch.size(), iw = pw - 96, gap = 14, cw = (iw - gap * (n - 1)) / n;
+    for (int i = 0; i < n; i++) {
+      int cx = px + 48 + i * (cw + gap), cy = py + cy0[r], h = chh[r];
+      bool foc = settingsOpen && sRowS == r && sColS == i, sel = settingCur(r) == ch[i].val;
+      float fa = anim("sch" + std::to_string(r) + "_" + std::to_string(i), foc);
+      int gx = (int)(cw * 0.03f * fa), gy = (int)(h * 0.05f * fa);
+      if (fa > 0.01f) { shadowCss(cx - gx, cy - gy, cw + 2 * gx, h + 2 * gy, (int)(cw * 1.06f), (int)(h * 1.1f), 10, 26, (int)(77 * fa * e)); }
+      SDL_Color bg = sel ? TH.fg : TH.btn; int ba = sel ? 255 : (darkTheme ? 70 : 60);
+      rr(cx - gx, cy - gy, cw + 2 * gx, h + 2 * gy, 16, bg, (int)(ba * (1 - fa) * e));
+      if (fa > 0.01f) rr(cx - gx, cy - gy, cw + 2 * gx, h + 2 * gy, 16, {255, 255, 255, 255}, (int)(255 * fa * e));
+      SDL_Color tc = fa > 0.5f ? SDL_Color{29, 29, 31, 255} : (sel ? (TH.fg.r < 128 ? SDL_Color{255, 255, 255, 255} : SDL_Color{29, 29, 31, 255}) : TH.fg);
+      if (ch[i].sub.empty()) drawText(F(26, 2), ch[i].label, cx + cw / 2, cy + h / 2 + 9, tc, 0, 1, a255);
+      else { drawText(F(26, 2), ch[i].label, cx + cw / 2, cy + 36, tc, 0, 1, a255); drawText(F(19, 0), ch[i].sub, cx + cw / 2, cy + 62, tc, 0, 1, (int)(170 * e)); }
+      int rr2 = r, ii = i; addHit(cx, cy, cw, h, [rr2, ii] { sRowS = rr2; sColS = ii; });
+    }
+  }
+  std::string acct = "Signed in as " + cfg.user + (cfg.server.empty() ? "" : " on " + cfg.server) + ".";
+  drawText(F(22, 0), acct, px + 48, py + 700, TH.fg2, pw - 96, 0, a255);
+  const char* bl[2] = {"Sign out", "Done"};
+  for (int i = 0; i < 2; i++) {
+    int bw = 240, bh = 70, bx = px + pw - 48 - (2 - i) * bw - (1 - i) * 0 - (i == 0 ? 14 : 0) + (i == 1 ? 0 : 0), by = py + 740;
+    bx = px + pw - 48 - bw * (2 - i) - 14 * (1 - i);
+    bool foc = settingsOpen && sRowS == 4 && sColS == i; float fa = anim("setbtn" + std::to_string(i), foc);
+    int gx = (int)(bw * 0.035f * fa), gy = (int)(bh * 0.035f * fa);
+    rr(bx, by, bw, bh, 18, TH.btn, (int)((darkTheme ? 70 : 60) * (1 - fa) * e));
+    if (fa > 0.01f) { shadowCss(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, (int)(bw * 1.07f), (int)(bh * 1.07f), 10, 26, (int)(77 * fa * e)); rr(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, 18, {255, 255, 255, 255}, (int)(255 * fa * e)); }
+    SDL_Color tc = fa > 0.5f ? SDL_Color{29, 29, 31, 255} : (i == 0 ? SDL_Color{230, 50, 70, 255} : TH.fg);
+    drawText(F(27, 2), bl[i], bx + bw / 2, by + 45, tc, 0, 1, a255);
+    int ii = i; addHit(bx, by, bw, bh, [ii] { sRowS = 4; sColS = ii; });
+  }
+}
+
+// ---------------------------------------------------------------- sign in (server, user, password and the on-screen keyboard)
+static std::string lf[3], lErr; static int lfSel = 0, lRow = 0; static bool lBusy = false;   // lRow: 0-2 fields, 3 keyboard, 4 Connect
+static void loginTry() {
+  if (lBusy) return;
+  std::string srv = lf[0]; while (!srv.empty() && srv.back() == ' ') srv.pop_back();
+  if (srv.empty() || srv == "http://" || srv == "https://") { lErr = "Enter the address of your Navidrome server."; lRow = 0; lfSel = 0; return; }
+  if (srv.rfind("http://", 0) != 0 && srv.rfind("https://", 0) != 0) srv = "http://" + srv;
+  while (!srv.empty() && srv.back() == '/') srv.pop_back();
+  if (lf[1].empty()) { lErr = "Enter your username."; lRow = 1; lfSel = 1; return; }
+  Config old = cfg; cfg.server = srv; cfg.user = lf[1]; cfg.password = lf[2]; lBusy = true; lErr.clear();
+  pool.push([old] {
+    std::string err; apiCall("ping", "", &err);
+    postMain([old, err] {
+      lBusy = false;
+      if (err.empty()) {
+        savedLogin[0] = cfg.server; savedLogin[1] = cfg.user; savedLogin[2] = cfg.password; savedLoginSet = true; stateSave();
+        signedIn = true; loginOpen = false; lf[2].clear(); tab = T_LISTEN; navSel = 0; inNav = false; setupViews();
+        if (!stateOk) say("Signed in for this session only (couldn't save the login)");
+      } else {
+        cfg = old; lErr = err.rfind("Request failed", 0) == 0 ? "Can't reach the server. Check the address and that this TV is on the same network." : err;
+      }
+    });
+  });
+}
+static void loginCmd(Cmd c) {
+  if (lBusy) return;
+  auto field = [&](int i) { lRow = i; lfSel = i; kbTgt = &lf[i]; };
+  if (lRow <= 2) {
+    switch (c) {
+      case Cmd::Up: if (lRow > 0) field(lRow - 1); break;
+      case Cmd::Down: if (lRow < 2) field(lRow + 1); else { lRow = 3; kr = 1; kc = 0; } break;
+      case Cmd::Ok: lRow = 3; kr = 1; kc = 0; kbTgt = &lf[lfSel]; break;
+      case Cmd::Back: if (!lf[lRow].empty()) lf[lRow].clear(); break;
+      default: break;
+    }
+    return;
+  }
+  if (lRow == 3) {
+    kbTgt = &lf[lfSel]; int r = kbHandle(c);
+    if (r == 1) lRow = lfSel; else if (r == 2) lRow = 4; else if (r == 3) lRow = lfSel;
+    return;
+  }
+  switch (c) {
+    case Cmd::Up: lRow = 3; kr = (int)kbRows().size() - 1; kc = 0; break;
+    case Cmd::Ok: loginTry(); break;
+    default: break;
+  }
+}
+static void drawLogin(float dt) {
+  (void)dt;
+  kbTgt = &lf[lfSel]; kbY = 450;
+  drawText(F(56, 2), "Couchtunes", W / 2, 118, TH.fg, 0, 1);
+  drawText(F(26, 0), "Connect to your Navidrome server.", W / 2, 166, TH.fg2, 0, 1);
+  static const char* ph[3] = {"Server address (http://192.168.1.50:4533)", "Username", "Password"};
+  for (int i = 0; i < 3; i++) {
+    int x = 510, y = 200 + i * 80, w = 900, h = 64; bool foc = lRow == i;
+    rr(x, y, w, h, 16, TH.btn, 50);
+    if (foc) { rr(x - 2, y - 2, w + 4, h + 4, 18, TH.fg2, 255); rr(x, y, w, h, 16, darkTheme ? SDL_Color{40, 40, 44, 255} : SDL_Color{240, 240, 243, 255}, 255); }
+    std::string v = lf[i];
+    if (i == 2) { std::string m; for (unsigned char ch : v) if ((ch & 0xC0) != 0x80) m += "\xE2\x80\xA2"; v = m; }
+    if (v.empty()) drawText(F(28, 0), ph[i], x + 24, y + 43, TH.fg2, w - 48, 0, 190);
+    else drawText(F(30, 1), v, x + 24, y + 44, TH.fg, w - 60);
+    if (lfSel == i && (lRow == i || lRow == 3) && (SDL_GetTicks() / 530) % 2 == 0) { int tw = v.empty() ? 0 : std::min(textW(F(30, 1), v), w - 60); fillA(x + 24 + tw + 3, y + 14, 3, 36, TH.fg); }
+    int ii = i; addHit(x, y, w, h, [ii] { lRow = ii; lfSel = ii; kbTgt = &lf[ii]; });
+  }
+  drawKeyboard(0, lRow == 3, [](int r, int k) { lRow = 3; kr = r; kc = k; });
+  { int bw = 320, bh = 72, bx = (W - bw) / 2, by = 800; float fa = anim("loginbtn", lRow == 4);
+    int gx = (int)(bw * 0.035f * fa), gy = (int)(bh * 0.035f * fa);
+    rr(bx, by, bw, bh, 20, TH.fg, (int)(255 * (1 - fa)));
+    if (fa > 0.01f) { shadowCss(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, (int)(bw * 1.07f), (int)(bh * 1.07f), 10, 28, (int)(77 * fa)); rr(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, 20, {255, 255, 255, 255}, (int)(255 * fa)); }
+    SDL_Color tc = fa > 0.5f ? SDL_Color{29, 29, 31, 255} : (TH.fg.r < 128 ? SDL_Color{255, 255, 255, 255} : SDL_Color{29, 29, 31, 255});
+    drawText(F(28, 2), lBusy ? "Connecting\xE2\x80\xA6" : "Connect", W / 2, by + 47, tc, 0, 1);
+    addHit(bx, by, bw, bh, [] { lRow = 4; }); }
+  if (!lErr.empty()) drawText(F(24, 1), lErr, W / 2, 920, {250, 36, 60, 255}, W - 300, 1);
+}
+
 static void doCmd(Cmd c) {
   if (c == Cmd::PlayPause) { player.toggle(); return; }
   if (c == Cmd::Next) { player.next(); return; }
   if (c == Cmd::Prev) { player.prev(); return; }
+  if (loginOpen) { loginCmd(c); return; }
+  if (settingsOpen) { settingsCmd(c); return; }
   if (npOpen) { nowCmd(c); return; }
   if (inNav) { navCmd(c); return; }
   if (!pages.empty()) { pageCmd(pages.back(), c); return; }
@@ -1926,8 +2167,10 @@ int main(int argc, char** argv) {
   }
 
   bool haveCfg = loadConfig(cfgArg); stateLoad();
-  darkTheme = cfg.theme == "dark"; setTheme(darkTheme); makeBackground();
-  if (haveCfg) setupViews(); else status = cfgError;
+  if (savedLoginSet) { cfg.server = savedLogin[0]; cfg.user = savedLogin[1]; cfg.password = savedLogin[2]; haveCfg = true; }
+  darkTheme = !savedTheme.empty() ? savedTheme == "dark" : cfg.theme == "dark"; setTheme(darkTheme); makeBackground();
+  if (haveCfg) { signedIn = true; setupViews(); }
+  else { loginOpen = true; lf[0] = "http://"; }
 
   std::vector<std::string> steps;
   if (script) { std::stringstream ss(script); std::string t; while (std::getline(ss, t, ',')) steps.push_back(t); }
@@ -2005,13 +2248,8 @@ int main(int argc, char** argv) {
       drawNow(dt);
       if (dy > 0) SDL_RenderSetViewport(R, nullptr);
     }
-    if (!haveCfg) {
-      int y = 250;
-      drawText(F(32, 1), status, 120, 200, {250, 36, 60, 255}, W - 240);
-      drawText(F(26, 0), "Create one of these files with your server details:", 120, y, TH.fg);
-      for (auto& p : configPaths(cfgArg)) { y += 40; drawText(F(24, 0), p, 150, y, TH.fg2, W - 300); }
-      drawText(F(24, 0), "{\"server\": \"https://music.example.com\", \"user\": \"name\", \"password\": \"secret\"}", 120, y + 70, TH.fg, W - 240);
-    }
+    if (loginOpen) { hits.clear(); SDL_RenderCopy(R, bgTex, nullptr, nullptr); drawLogin(dt); }
+    else drawSettings(dt);
     if (SDL_GetTicks() < toastUntil) {
       int tw = textW(F(26, 1), toast) + 60; rr((W - tw) / 2, 940, tw, 64, 32, {30, 30, 32, 255}, 230); drawText(F(26, 1), toast, W / 2, 981, {255, 255, 255, 255}, 0, 1);
     }
