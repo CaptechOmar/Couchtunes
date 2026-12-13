@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <array>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -165,6 +166,7 @@ static std::shared_ptr<SongFeed> starredSongs() {
 // ---------------------------------------------------------------- rendering helpers
 
 static SDL_Renderer* R;
+static float gdt = 0.016f;
 static int frameNo = 0;
 static std::map<std::string, Font*> fonts; static std::string fontDir;
 static Font* F(int px, int weight = 0) {
@@ -256,8 +258,40 @@ static void rr(int x, int y, int w, int h, int r, SDL_Color c, int a = 255) {
   SDL_RenderCopy(R, t, &s1, &d1); SDL_RenderCopy(R, t, &s2, &d2); SDL_RenderCopy(R, t, &s3, &d3); SDL_RenderCopy(R, t, &s4, &d4);
   fillA(x + r, y, w - 2 * r, h, c, a); fillA(x, y + r, r, h - 2 * r, c, a); fillA(x + w - r, y + r, r, h - 2 * r, c, a);
 }
-static void shadow(int x, int y, int w, int h, int r, int strength = 14) {
-  for (int i = 1; i <= 7; i++) rr(x - i * 3, y - i * 2 + 12, w + i * 6, h + i * 6, r + i * 3, {0, 0, 0, 255}, strength);
+// CSS-like box-shadow: a gaussian-blurred rectangle, rendered once per size and drawn stretched.
+struct ShTex { SDL_Texture* t = nullptr; int m = 0; };
+static std::map<std::string, ShTex> shCache;
+static ShTex shGet(int kw, int kh, int blur) {
+  std::string k = std::to_string(kw) + "x" + std::to_string(kh) + "b" + std::to_string(blur);
+  auto it = shCache.find(k); if (it != shCache.end()) return it->second;
+  if (shCache.size() > 48) { for (auto& e : shCache) SDL_DestroyTexture(e.second.t); shCache.clear(); }
+  double sg = std::max(1.0, blur / 2.0); int m = (int)ceil(sg * 3);
+  int tw = kw + 2 * m, th = kh + 2 * m;
+  std::vector<float> fx(tw), fy(th);
+  auto phi = [](double v) { return 0.5 * (1 + erf(v / 1.41421356)); };
+  for (int i = 0; i < tw; i++) fx[i] = (float)(phi((i + 0.5 - m) / sg) - phi((i + 0.5 - m - kw) / sg));
+  for (int j = 0; j < th; j++) fy[j] = (float)(phi((j + 0.5 - m) / sg) - phi((j + 0.5 - m - kh) / sg));
+  SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, tw, th, 32, SDL_PIXELFORMAT_ARGB8888);
+  for (int j = 0; j < th; j++) { Uint32* row = (Uint32*)((Uint8*)s->pixels + j * s->pitch); for (int i = 0; i < tw; i++) row[i] = ((Uint32)(fx[i] * fy[j] * 255) << 24); }
+  SDL_Texture* t = SDL_CreateTextureFromSurface(R, s); SDL_FreeSurface(s);
+  SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+  return shCache[k] = {t, m};
+}
+// (x, y, w, h) is the element as drawn now; (kw, kh) the size it grows to, so the cache key stays the same while it animates.
+static void shadowCss(int x, int y, int w, int h, int kw, int kh, int offY, int blur, int alpha) {
+  if (alpha <= 0) return;
+  ShTex t = shGet(kw, kh, blur);
+  float sx = (float)w / kw, sy = (float)h / kh;
+  SDL_Rect d{(int)(x - t.m * sx), (int)(y + offY - t.m * sy), (int)((kw + 2 * t.m) * sx), (int)((kh + 2 * t.m) * sy)};
+  SDL_SetTextureAlphaMod(t.t, std::min(255, alpha)); SDL_RenderCopy(R, t.t, nullptr, &d);
+}
+static std::map<std::string, std::array<float, 2>> springs;
+// a lightly under-damped spring: value approaches target with a small overshoot (like the original's cubic-bezier(.3,1.35,.5,1))
+static float spr(const std::string& k, float target, float stiff = 260, float damp = 22) {
+  auto& v = springs[k]; if (springs.size() > 500) springs.clear();
+  float dt = std::min(gdt, 0.033f);
+  v[1] += ((target - v[0]) * stiff - v[1] * damp) * dt; v[0] += v[1] * dt;
+  return v[0];
 }
 static void icon(icons::Id id, int cx, int cy, int size, SDL_Color c, int a = 255) {
   SDL_Texture* t = icons::get(R, id, size);
@@ -459,7 +493,8 @@ static void starSong(Song& s) {
 // ---------------------------------------------------------------- UI state
 
 enum Tab { T_LISTEN, T_NOW, T_LIB, T_FAV };
-static int tab = T_LISTEN, prevTab = T_LISTEN, navSel = 0;
+static int tab = T_LISTEN, navSel = 0;
+static bool npOpen = false; static float npE = 0;
 static bool inNav = false, quitReq = false;
 static std::string toast; static Uint32 toastUntil = 0;
 static void say(const std::string& s) { toast = s; toastUntil = SDL_GetTicks() + 2400; }
@@ -561,7 +596,7 @@ static void makeBackground() {
 
 static std::string mmss(double s) { int t = (int)s; char b[16]; snprintf(b, sizeof b, "%d:%02d", t / 60, t % 60); return b; }
 
-static std::map<std::string, float> anims; static float gdt = 0.016f; static int animCtx = 0;
+static std::map<std::string, float> anims; static int animCtx = 0;
 static float anim(const std::string& k, bool on) {
   if (anims.size() > 4000) anims.clear();
   float& a = anims[k]; a += ((on ? 1.f : 0.f) - a) * std::min(1.f, gdt * 13);
@@ -569,7 +604,6 @@ static float anim(const std::string& k, bool on) {
   return a;
 }
 static float animC(const Card& c, bool on) { return anim(std::to_string(animCtx) + c.id, on); }
-static void focusRing(int x, int y, int w, int h, int r) { shadow(x, y, w, h, r); }
 
 static float navHx = -1, navHw = 0, navVx = 0, navVw = 0;
 static void drawNav(float dt) {
@@ -593,7 +627,7 @@ static void drawNav(float dt) {
   int hh = ph - 12;
   if (darkTheme) rr((int)navHx, py + 6, (int)navHw, hh, hh / 2, {255, 255, 255, 255}, (int)(30 * (1 - fa)));
   else rr((int)navHx, py + 6, (int)navHw, hh, hh / 2, TH.pillSel, (int)(26 * (1 - fa)));
-  if (fa > 0.01f) { rr((int)navHx, py + 6, (int)navHw, hh, hh / 2, TH.focus, (int)(255 * fa)); }
+  if (fa > 0.01f) { int gx = (int)(navHw * 0.035f * fa), gy = (int)(hh * 0.035f * fa); shadowCss((int)navHx - gx, py + 6 - gy, (int)navHw + 2 * gx, hh + 2 * gy, (int)(ws[tgt] * 1.07f), (int)(hh * 1.07f), 10, 28, (int)(77 * fa)); rr((int)navHx - gx, py + 6 - gy, (int)navHw + 2 * gx, hh + 2 * gy, (hh + 2 * gy) / 2, TH.focus, (int)(255 * fa)); }
   for (int i = 0; i < 4; i++) {
     bool t = i == tgt;
     SDL_Color c = t ? (fa > 0.5f ? TH.focusText : TH.fg) : TH.fg2;
@@ -610,7 +644,7 @@ static void drawNav(float dt) {
 static void cardAt(const Card& c, int x, int y, int cover, float fa, int titlePx, bool nameBelow = true) {
   bool circle = c.kind == 'r';
   int w = cover, h = cover, dx = x, dy = y;
-  if (fa > 0.01f) { int g = (int)(cover * 0.075f * fa); dx -= g / 2; dy -= g / 2; w += g; h += g; shadow(dx, dy, w, h, circle ? w / 2 : 16, (int)(9 * fa) + 1); }
+  if (fa > 0.01f) { int g = (int)(cover * 0.07f * fa + 0.5f); dx -= g / 2; dy -= g / 2; w += g; h += g; shadowCss(dx, dy, w, h, (int)(cover * 1.07f), (int)(cover * 1.07f), 10, 26, (int)(102 * fa)); }
   drawCover(c.cover, dx, dy, w, h, 360, circle);
   if (nameBelow) {
     int tx = circle ? x + cover / 2 : x;
@@ -664,7 +698,7 @@ static void drawEq(int cx, int cy, SDL_Color c) {
 static void drawSongRow(const Song& s, int x, int y, int w, int h, bool foc, int heartFocus, bool showAlbum, int num, bool playingNow) {
   float fa = anim("s" + std::to_string(animCtx) + s.id, foc);
   bool hi = fa > 0.5f;
-  if (fa > 0.01f) { int g = (int)(8 * fa); shadow(x - g, y, w + 2 * g, h, 18, (int)(5 * fa) + 1); rr(x - g, y, w + 2 * g, h, 18, TH.focus, (int)(255 * fa)); }
+  if (fa > 0.01f) { int gx = (int)(w * 0.0125f * fa + 0.5f), gy = (int)(h * 0.0125f * fa + 0.5f); shadowCss(x - gx, y - gy, w + 2 * gx, h + 2 * gy, (int)(w * 1.025f), (int)(h * 1.025f), 10, 32, (int)(71 * fa)); rr(x - gx, y - gy, w + 2 * gx, h + 2 * gy, 18, TH.focus, (int)(255 * fa)); }
   SDL_Color tc = hi ? TH.focusText : TH.fg, sc = hi ? SDL_Color{110, 110, 115, 255} : TH.fg2;
   int cy = y + h / 2; int tx;
   if (num >= 0) {
@@ -727,7 +761,7 @@ static void drawLibView(LibView& v, float dt) {
     if (i == fixedN) drawText(F(20, 1), "GENRE", 90, y - 28, TH.fg3);
     bool foc = i == v.side && !inNav;
     float fa = anim("side" + std::to_string(i), foc && !v.grid), fb = anim("sideb" + std::to_string(i), foc && v.grid);
-    if (fa > 0.01f) { shadow(68, y, 382, 62, 14, (int)(8 * fa) + 1); rr(68, y, 382, 62, 14, TH.focus, (int)(255 * fa)); }
+    if (fa > 0.01f) { shadowCss(68, y, 382, 62, 382, 62, 8, 24, (int)(64 * fa)); rr(68, y, 382, 62, 14, TH.focus, (int)(255 * fa)); }
     if (fb > 0.01f) rr(68, y, 382, 62, 14, {255, 255, 255, 255}, (int)((darkTheme ? 26 : 90) * fb));
     drawText(F(26, 1), v.secs[i].label, 90, y + 40, fa > 0.5f ? TH.focusText : TH.fg, 340);
     int ii = i; addHit(68, y, 382, 62, [&v, ii] { v.side = ii; v.grid = false; v.sel = 0; v.scroll = 0; inNav = false; ensureSection(v, ii); });
@@ -762,9 +796,9 @@ static void drawLibView(LibView& v, float dt) {
 
 static void btn(int x, int y, int w, int h, const std::string& label, icons::Id ic, bool foc) {
   float fa = anim("btn" + label + std::to_string(animCtx), foc);
-  int g = (int)(5 * fa);
+  int gx = (int)(w * 0.035f * fa + 0.5f), gy = (int)(h * 0.035f * fa + 0.5f);
   rr(x, y, w, h, 16, TH.btn, (int)((darkTheme ? 70 : 60) * (1 - fa)));
-  if (fa > 0.01f) { shadow(x - g, y - g, w + 2 * g, h + 2 * g, 16, (int)(10 * fa) + 1); rr(x - g, y - g, w + 2 * g, h + 2 * g, 16, TH.focus, (int)(255 * fa)); }
+  if (fa > 0.01f) { shadowCss(x - gx, y - gy, w + 2 * gx, h + 2 * gy, (int)(w * 1.07f), (int)(h * 1.07f), 10, 28, (int)(77 * fa)); rr(x - gx, y - gy, w + 2 * gx, h + 2 * gy, 16, TH.focus, (int)(255 * fa)); }
   SDL_Color c = fa > 0.5f ? TH.focusText : TH.fg;
   int tw = textW(F(26, 1), label); int total = 26 + 14 + tw; int sx = x + (w - total) / 2;
   icon(ic, sx + 13, y + h / 2, 26, c); drawText(F(26, 1), label, sx + 40, y + h / 2 + 9, c);
@@ -947,6 +981,18 @@ static void favCmd(Cmd c) {
 
 static int npCol2 = 0;
 static int npRow = 1, npCol = 2;
+// one of the player's buttons: a soft white square when focused, or a light key when switched on (Shuffle, Repeat, Lyrics, Up next)
+static void npButton(const std::string& key, icons::Id id, int cx, int cy, int box, int iconSz, bool focused, bool key_, bool on, SDL_Color ic, int iconAlpha) {
+  float fa = anim("npk" + key, focused);
+  SDL_Color white{255, 255, 255, 255};
+  int r = key_ ? 10 : 20;
+  if (key_ && on) {
+    int rr_ = 10 + (int)(6 * fa);   // switched on: rounder when hovered or focused
+    rr(cx - box / 2, cy - box / 2, box, box, rr_, {180, 187, 189, 255}, 255);
+    ic = {42, 50, 53, 255}; iconAlpha = 255;
+  } else if (fa > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, r, white, (int)(56 * fa));
+  icon(id, cx, cy, iconSz, ic, iconAlpha);
+}
 static void drawNow(float dt) {
   (void)dt;
   const Song* s = player.cur();
@@ -956,41 +1002,42 @@ static void drawNow(float dt) {
   fillA(0, 0, W, H, {0, 0, 0, 255}, 70);
   SDL_Color white{255, 255, 255, 255};
   { float fa = anim("npback", npRow == -1);
-    if (fa > 0.01f) rr(56 - 40, 56 - 40, 80, 80, 22, white, (int)(70 * fa));
-    icon(icons::ChevDown, 56, 56, 34 + (int)(6 * fa), white);
+    if (fa > 0.01f) rr(56 - 30, 56 - 30, 60, 60, 20, white, (int)(56 * fa));
+    icon(icons::ChevDown, 56, 56, 34, white);
     addHit(16, 16, 80, 80, [] { npRow = -1; }); }
   if (!s) { drawText(F(36, 1), "Nothing is playing", W / 2, H / 2, white, 0, 1, 200); return; }
-  shadow(338, 265, 584, 584, 20, 18);
-  drawCover(s->cover, 338, 265, 584, 584, 640, false, 20);
+  // the cover grows to full size when music plays and shrinks a little when paused, with a small bounce
+  bool running = player.playing && !player.paused;
+  float sc = spr("npart", running ? 1.0f : 0.86f, 170, 15);
+  float pf = std::max(0.f, std::min(1.f, (sc - 0.86f) / 0.14f));
+  int aw = (int)(584 * sc), ax = 630 - aw / 2, ay = 557 - aw / 2;
+  shadowCss(ax, ay, aw, aw, 584, 584, 14, 36, (int)(89 * (1 - pf)));
+  shadowCss(ax, ay, aw, aw, 584, 584, 30, 80, (int)(127 * pf));
+  drawCover(s->cover, ax, ay, aw, aw, 640, false, 20);
   drawText(F(44, 2), s->title, 998, 396, white, 760);
   drawText(F(32, 0), s->artist, 998, 442, white, 760, 0, 190);
   drawText(F(26, 0), s->album, 998, 479, white, 760, 0, 140);
   double e = player.elapsed(); double d = s->duration > 0 ? s->duration : 1;
-  drawText(F(22, 0), mmss(e), 998, 520, white, 0, 0, 200); drawText(F(22, 0), mmss(d), 1748, 520, white, 0, 2, 200);
+  drawText(F(22, 0), mmss(e), 998, 520, white, 0, 0, 180); drawText(F(22, 0), mmss(d), 1748, 520, white, 0, 2, 180);
   int bx = 1053, bw = 640, by = 506;
-  float ba = anim("npbar", npRow == 0);
-  int bh = 14 + (int)(6 * ba); rr(bx, by + 7 - bh / 2, bw, bh, bh / 2, white, 80);
+  float th = spr("npbar", npRow == 0 ? 21.f : 12.f, 520, 26);   // swells when focused, with a hint of overshoot
+  int bh = std::max(4, (int)th); rr(bx, by + 7 - bh / 2, bw, bh, bh / 2, white, 64);
   int fw = (int)(bw * std::min(1.0, e / d)); if (fw > 0) rr(bx, by + 7 - bh / 2, std::max(fw, bh), bh, bh / 2, white, 255);
   addHit(bx, by - 14, bw, 40, [] { npRow = 0; });
-  struct B { icons::Id id; int x, size; bool on; };
-  B bs[5] = {{icons::Shuffle, 1028, 38, player.shuffle}, {icons::Prev, 1174, 62, false}, {player.paused || !player.playing ? icons::Play : icons::Pause, 1347, 62, false},
-             {icons::Next, 1521, 62, false}, {icons::Repeat, 1669, 38, player.repeat != 0}};
+  SDL_Color dim{255, 255, 255, 255};
+  struct B { icons::Id id; int x, box, sz; bool key, on; int a; };
+  B bs[5] = {{icons::Shuffle, 1028, 50, 33, true, player.shuffle, 166}, {icons::Prev, 1174, 97, 69, false, false, 255},
+             {player.paused || !player.playing ? icons::Play : icons::Pause, 1347, 113, 84, false, false, 255},
+             {icons::Next, 1521, 97, 69, false, false, 255}, {icons::Repeat, 1669, 50, 33, true, player.repeat != 0, 166}};
   for (int i = 0; i < 5; i++) {
-    float fa = anim("npb" + std::to_string(i), npRow == 1 && npCol == i);
-    int bx2 = bs[i].x;
-    if (fa > 0.01f) { int sz = i == 2 ? 113 : 92; sz += (int)(10 * fa); rr(bx2 - sz / 2, 616 - sz / 2, sz, sz, 26, white, (int)(70 * fa)); }
-    int isz = bs[i].size + (int)(6 * fa);
-    icon(bs[i].id, bx2, 616, isz, white, bs[i].on || i == 1 || i == 2 || i == 3 ? 255 : 190);
-    if (bs[i].on) fillA(bx2 - 4, 616 + bs[i].size / 2 + 10, 8, 3, white, 255);
-    if (i == 4 && player.repeat == 2) drawText(F(14, 2), "1", bx2, 620, white, 0, 1);
-    int ii = i; addHit(bx2 - 48, 568, 96, 96, [ii] { npRow = 1; npCol = ii; });
+    npButton("c" + std::to_string(i), bs[i].id, bs[i].x, 616, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, bs[i].key, bs[i].on, dim, bs[i].a);
+    if (i == 4 && player.repeat == 2) drawText(F(14, 2), "1", bs[i].x, 621, bs[i].on ? SDL_Color{42, 50, 53, 255} : white, 0, 1);
+    int ii = i; addHit(bs[i].x - 48, 568, 96, 96, [ii] { npRow = 1; npCol = ii; });
   }
   icons::Id ids[3] = {s->starred ? icons::HeartFill : icons::Heart, icons::Quote, icons::List};
   int xs2[3] = {1027, 1099, 1171};
   for (int i = 0; i < 3; i++) {
-    float fa = anim("npc" + std::to_string(i), npRow == 2 && npCol2 == i);
-    if (fa > 0.01f) rr(xs2[i] - 36, 727 - 36, 72, 72, 20, white, (int)(70 * fa));
-    icon(ids[i], xs2[i], 727, 36 + (int)(5 * fa), i == 0 && s->starred ? SDL_Color{255, 90, 110, 255} : white);
+    npButton("r" + std::to_string(i), ids[i], xs2[i], 727, 50, 33, npRow == 2 && npCol2 == i, i > 0, false, (i == 0 && s->starred) ? SDL_Color{255, 90, 110, 255} : white, 255);
     int ii = i; addHit(xs2[i] - 36, 691, 72, 72, [ii] { npRow = 2; npCol2 = ii; });
   }
   if (player.loading) drawText(F(24, 0), "Loading\xE2\x80\xA6", 998, 790, white, 0, 0, 180);
@@ -1016,8 +1063,8 @@ static Cmd cmdOf(const SDL_Keysym& k) {
 }
 
 static void setTab(int t) {
-  if (t == T_NOW && tab != T_NOW) prevTab = tab;
-  tab = t; if (t == T_NOW) { npRow = 1; npCol = 2; }
+  if (t == T_NOW) { npOpen = true; npRow = 1; npCol = 2; inNav = false; return; }
+  tab = t;
   if (t == T_LIB) ensureSection(lib, lib.side);
   if (t == T_FAV) loadFav();
 }
@@ -1029,8 +1076,9 @@ static void navCmd(Cmd c) {
     case Cmd::Right: if (navSel < 5) navSel++; break;
     case Cmd::Down: case Cmd::Ok:
       if (c == Cmd::Ok && navSel >= 4) { say(navSel == 4 ? "Search is coming soon" : "Settings are coming soon"); break; }
+      if (navSel == T_NOW) { setTab(T_NOW); break; }
       if (navSel < 4 && (c == Cmd::Ok || navSel != tab || !pages.empty())) { if (navSel != tab || c == Cmd::Ok) pages.clear(); setTab(navSel); }
-      if (tab != T_NOW) inNav = false; else inNav = false;
+      inNav = false;
       break;
     case Cmd::Back:
       if (!pages.empty()) pages.pop_back();
@@ -1129,15 +1177,15 @@ static void nowCmd(Cmd c) {
   const Song* s = player.cur();
   if (!s && (c == Cmd::Ok || c == Cmd::Left || c == Cmd::Right)) c = Cmd::Back;
   switch (c) {
-    case Cmd::Back: tab = prevTab; inNav = false; break;
-    case Cmd::Up: if (!s) { tab = prevTab; inNav = false; break; } if (npRow > -1) npRow--; break;
+    case Cmd::Back: npOpen = false; break;
+    case Cmd::Up: if (!s) { npOpen = false; break; } if (npRow > -1) npRow--; break;
     case Cmd::Down: if (!s) break; if (npRow < 2) npRow++; break;
     case Cmd::Left:
       if (npRow == 0) player.seekBy(-10); else if (npRow == 1 && npCol > 0) npCol--; else if (npRow == 2 && npCol2 > 0) npCol2--; break;
     case Cmd::Right:
       if (npRow == 0) player.seekBy(10); else if (npRow == 1 && npCol < 4) npCol++; else if (npRow == 2 && npCol2 < 2) npCol2++; break;
     case Cmd::Ok:
-      if (npRow == -1) { tab = prevTab; inNav = false; }
+      if (npRow == -1) { npOpen = false; }
       else if (npRow == 0) player.toggle();
       else if (npRow == 1) {
         if (npCol == 0) { player.setShuffle(!player.shuffle); }
@@ -1156,7 +1204,7 @@ static void doCmd(Cmd c) {
   if (c == Cmd::PlayPause) { player.toggle(); return; }
   if (c == Cmd::Next) { player.next(); return; }
   if (c == Cmd::Prev) { player.prev(); return; }
-  if (tab == T_NOW) { nowCmd(c); return; }
+  if (npOpen) { nowCmd(c); return; }
   if (inNav) { navCmd(c); return; }
   if (!pages.empty()) { pageCmd(pages.back(), c); return; }
   if (tab == T_LISTEN) listenCmd(c); else if (tab == T_FAV) favCmd(c); else libCmd(lib, c);
@@ -1236,11 +1284,11 @@ int main(int argc, char** argv) {
   while (!quitReq) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_QUIT) { if (!pages.empty() || tab == T_NOW || !inNav) { hits.clear(); doCmd(Cmd::Back); } else if (SDL_GetTicks() < exitArmUntil) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
+      if (e.type == SDL_QUIT) { if (!pages.empty() || npOpen || !inNav) { hits.clear(); doCmd(Cmd::Back); } else if (SDL_GetTicks() < exitArmUntil) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
       else if (e.type == SDL_KEYDOWN) {
         Cmd c = cmdOf(e.key.keysym);
-        if (c == Cmd::Back && e.key.keysym.sym == SDLK_ESCAPE && inNav && pages.empty() && tab != T_NOW) quitReq = true;
-        else { hits.clear(); doCmd(c); }
+        if (c == Cmd::Back && e.key.keysym.sym == SDLK_ESCAPE && inNav && pages.empty() && !npOpen) quitReq = true;
+        else { hits.clear(); if (c == Cmd::None) say("Unmapped key: " + lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode)); doCmd(c); }
       } else if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) {
         int ww = W, wh = H; SDL_GetWindowSize(win, &ww, &wh); if (ww < 1) ww = W; if (wh < 1) wh = H;
         float lx = (e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x) * (float)W / ww, ly = (e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y) * (float)H / wh;
@@ -1270,13 +1318,20 @@ int main(int argc, char** argv) {
     hits.clear();
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
     SDL_RenderCopy(R, bgTex, nullptr, nullptr);
-    if (tab == T_NOW) drawNow(dt);
-    else {
+    {
       if (!pages.empty()) drawPage(pages.back(), dt);
       else if (tab == T_LISTEN) drawListen(dt);
       else if (tab == T_FAV) drawFav(dt);
       else drawLibView(lib, dt);
       drawNav(dt);
+    }
+    npE += ((npOpen ? 1.f : 0.f) - npE) * std::min(1.0f, dt * 11); if (npOpen && npE > 0.998f) npE = 1; if (!npOpen && npE < 0.004f) npE = 0;
+    if (npE > 0) {   // the player slides up over the page like the original's panel
+      if (npOpen) hits.clear();
+      int dy = (int)((1 - npE) * H * 1.02f);
+      if (dy > 0) { SDL_Rect vp{0, dy, W, H - dy}; SDL_RenderSetViewport(R, &vp); }
+      drawNow(dt);
+      if (dy > 0) SDL_RenderSetViewport(R, nullptr);
     }
     if (!haveCfg) {
       int y = 250;
