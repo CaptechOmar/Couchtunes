@@ -6,6 +6,8 @@
 #include <SDL_image.h>
 #include <SDL_mixer.h>
 #include <unistd.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 
 #include <algorithm>
 #include <atomic>
@@ -62,6 +64,7 @@ class Pool {
   void push(std::function<void()> f) { { std::lock_guard<std::mutex> l(m); q.push_back(std::move(f)); } cv.notify_one(); }
  private:
   void run() {
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 8);   // background work must not starve the drawing thread
     for (;;) {
       std::function<void()> f;
       { std::unique_lock<std::mutex> l(m); cv.wait(l, [this] { return stop || !q.empty(); }); if (stop && q.empty()) return; f = std::move(q.front()); q.pop_front(); }
@@ -396,9 +399,10 @@ static void askCover(const std::string& id, int size, bool circle) {
     std::string body; CoverData cd;
     if (id.rfind("radio:", 0) == 0) {   // a station has no art: a colored tile (and a soft backdrop), like the original
       int h = radioHue(id.substr(6)); SDL_Color c1 = hslC((float)h, .68f, .52f), c2 = hslC((float)((h + 35) % 360), .70f, .36f);
-      const int gs = std::min(size, 256); SDL_Surface* sf = SDL_CreateRGBSurfaceWithFormat(0, gs, gs, 32, SDL_PIXELFORMAT_ARGB8888);
+      const int gs = std::min(size, size >= 500 ? 448 : 256); SDL_Surface* sf = SDL_CreateRGBSurfaceWithFormat(0, gs, gs, 32, SDL_PIXELFORMAT_ARGB8888);
       for (int y = 0; y < gs; y++) for (int x = 0; x < gs; x++) { float t = (x + y) / (2.f * gs);
         ((Uint32*)((Uint8*)sf->pixels + y * sf->pitch))[x] = 0xff000000u | ((int)(c1.r + (c2.r - c1.r) * t) << 16) | ((int)(c1.g + (c2.g - c1.g) * t) << 8) | (int)(c1.b + (c2.b - c1.b) * t); }
+      { int is = (int)(gs * 0.42f); SDL_Surface* ics = icons::raster(icons::Radio, is); SDL_SetSurfaceBlendMode(ics, SDL_BLENDMODE_BLEND); SDL_Rect dr{(gs - is) / 2, (gs - is) / 2, is, is}; SDL_BlitSurface(ics, nullptr, sf, &dr); SDL_FreeSurface(ics); }   // the radio glyph is part of the tile, so nothing is rasterised while drawing
       if (size >= 500) {
         SDL_Surface* tn = SDL_CreateRGBSurfaceWithFormat(0, 64, 36, 32, SDL_PIXELFORMAT_ARGB8888); SDL_Color base = hslC((float)((h + 30) % 360), .6f, .30f);
         struct Bl { float x, y; int hue; float l, r; } bl[3] = {{.2f, .25f, h, .58f, .55f}, {.8f, .3f, (h + 70) % 360, .55f, .55f}, {.55f, .85f, (h + 150) % 360, .5f, .6f}};
@@ -456,7 +460,7 @@ static Tex* coverGet(const std::string& id, int size = 360, bool circle = false)
 }
 static void drawCover(const std::string& id, int x, int y, int w, int h, int size = 360, bool circle = false, int r = 14) {
   Tex* t = coverGet(id, size, circle);
-  if (t && t->t) { SDL_Rect d{x, y, w, h}; SDL_RenderCopy(R, t->t, nullptr, &d); if (id.rfind("radio:", 0) == 0) { int is = (int)(w * 0.42f); SDL_Texture* it = icons::get(R, icons::Radio, 128); SDL_SetTextureColorMod(it, 255, 255, 255); SDL_SetTextureAlphaMod(it, 255); SDL_Rect idr{x + w / 2 - is / 2, y + h / 2 - is / 2, is, is}; SDL_RenderCopy(R, it, nullptr, &idr); } }
+  if (t && t->t) { SDL_Rect d{x, y, w, h}; SDL_RenderCopy(R, t->t, nullptr, &d); }
   else if (circle) rr(x, y, w, h, w / 2, {0, 0, 0, 255}, 22);
   else rr(x, y, w, h, r, {0, 0, 0, 255}, 22);
 }

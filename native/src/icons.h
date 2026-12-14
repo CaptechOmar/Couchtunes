@@ -139,13 +139,12 @@ static bool hit(const Compiled& c, P p) {
 }
 
 static std::map<long, SDL_Texture*> cache;
-static SDL_Texture* get(SDL_Renderer* R, Id id, int size) {
-  long key = (long)id * 4096 + size;
-  auto it = cache.find(key); if (it != cache.end()) return it->second;
+// Pure CPU rasteriser (safe on a worker thread): a white shape with anti-aliased alpha.
+static SDL_Surface* raster(Id id, int size) {
   std::vector<Compiled> prims;
   for (auto& sh : shapes(id)) prims.push_back({parsePath(sh.d), sh.fill, sh.stroke, sh.sw});
   SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, size, size, 32, SDL_PIXELFORMAT_ARGB8888);
-  const int SS = 4; float k = 24.0f / size;
+  const int SS = size >= 96 ? 3 : 4; float k = 24.0f / size;
   for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
     int cov = 0;
     for (int sy = 0; sy < SS; sy++) for (int sx = 0; sx < SS; sx++) {
@@ -155,6 +154,12 @@ static SDL_Texture* get(SDL_Renderer* R, Id id, int size) {
     Uint32 a = cov * 255 / (SS * SS);
     ((Uint32*)((Uint8*)s->pixels + y * s->pitch))[x] = (a << 24) | 0xffffff;
   }
+  return s;
+}
+static SDL_Texture* get(SDL_Renderer* R, Id id, int size) {
+  long key = (long)id * 4096 + size;
+  auto it = cache.find(key); if (it != cache.end()) return it->second;
+  SDL_Surface* s = raster(id, size);
   SDL_Texture* t = SDL_CreateTextureFromSurface(R, s);
   SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
   SDL_FreeSurface(s);
