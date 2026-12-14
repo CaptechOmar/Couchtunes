@@ -2,6 +2,7 @@
 // Draws everything itself, so there is no browser engine in the way.
 #include <SDL.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #include <SDL_image.h>
 #include <SDL_mixer.h>
 #include <unistd.h>
@@ -371,11 +372,21 @@ static SDL_Color hslC(float h, float sat, float l) {
   return {(Uint8)((r + m) * 255), (Uint8)((g + m) * 255), (Uint8)((b + m) * 255), 255};
 }
 static std::map<std::string, int> radioIdx;   // station name -> position, filled before any cover is asked
+static float coverRadius(int size) { return size == 640 ? 10.f / 615 : size == 641 ? 16.f / 584 : 0.042f; }   // like the original: .5rem on cards and the album cover, .8rem on the player cover
 static int radioHue(const std::string& n) {
   auto it = radioIdx.find(n); if (it != radioIdx.end()) return (int)fmodf(it->second * 137.508f + 24.f, 360.f);   // the golden angle keeps neighbours far apart
   unsigned h = 2166136261u; for (unsigned char c : n) { h ^= c; h *= 16777619u; } return (int)(h % 360);
 }
 static std::string coverKey(const std::string& id, int size, bool round) { return id + "#" + std::to_string(size) + (round ? "c" : "r"); }
+// ---- cover cache on disk: the images are kept between launches, so the first screens do not wait for the network
+static std::vector<std::string> stateDirs();
+static std::string coverDirPath(); 
+static void writeFile(const std::string& p, const std::string& d) { std::string t = p + ".tmp"; FILE* f = fopen(t.c_str(), "wb"); if (!f) return; size_t w = fwrite(d.data(), 1, d.size(), f); fclose(f); if (w == d.size()) rename(t.c_str(), p.c_str()); else remove(t.c_str()); }
+static std::string coverCachePath(const std::string& id, int size) {
+  std::string dir = coverDirPath(); if (dir.empty()) return "";
+  std::string key = cfg.server + "|" + id + "|" + std::to_string(size); unsigned long long h = 1469598103934665603ull; for (unsigned char c : key) { h ^= c; h *= 1099511628211ull; }
+  char b[40]; snprintf(b, sizeof b, "/%016llx.img", h); return dir + b;
+}
 static void askCover(const std::string& id, int size, bool circle) {
   if (id.empty()) return;
   std::string k = coverKey(id, size, circle);
@@ -396,17 +407,20 @@ static void askCover(const std::string& id, int size, bool circle) {
           ((Uint32*)((Uint8*)tn->pixels + y * tn->pitch))[x] = 0xff000000u | ((int)r << 16) | ((int)g << 8) | (int)b; }
         cd.tiny = tn;
       }
-      roundCorners(sf, circle ? gs / 2.0f : gs * 0.06f); cd.sf = sf;
+      roundCorners(sf, circle ? gs / 2.0f : gs * coverRadius(size)); cd.sf = sf;
       std::lock_guard<std::mutex> l(coverMu); coverReady[k] = cd; return;
     }
-    if (httpGet(apiUrl("getCoverArt", "id=" + urlEnc(id) + "&size=" + std::to_string(size)), body)) {      SDL_Surface* raw = IMG_Load_RW(SDL_RWFromConstMem(body.data(), (int)body.size()), 1);
+    std::string cpath = coverCachePath(id, size);
+    bool fromDisk = !cpath.empty() && readFile(cpath, body) && body.size() > 100;
+    if (fromDisk || httpGet(apiUrl("getCoverArt", "id=" + urlEnc(id) + "&size=" + std::to_string(size)), body)) {
+      if (!fromDisk && !cpath.empty() && body.size() > 100) writeFile(cpath, body);      SDL_Surface* raw = IMG_Load_RW(SDL_RWFromConstMem(body.data(), (int)body.size()), 1);
       if (raw) {
         SDL_Surface* s = SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_ARGB8888, 0); SDL_FreeSurface(raw);
         if (s) {
           if (size >= 500) {   // a tiny copy, stretched over the screen, becomes the blurred Now Playing background
             cd.tiny = blurredTiny(s);
           }
-          roundCorners(s, circle ? std::min(s->w, s->h) / 2.0f : std::min(s->w, s->h) * 0.06f);
+          roundCorners(s, circle ? std::min(s->w, s->h) / 2.0f : std::min(s->w, s->h) * coverRadius(size));
           cd.sf = s;
         }
       }
@@ -1050,7 +1064,7 @@ static void drawPage(Page& p, float dt, size_t pi) {
     return;
   }
   // album or playlist
-  drawCover(p.card.cover, 68, 154, 615, 615, 640, false, 14);
+  drawCover(p.card.cover, 68, 154, 615, 615, 640, false, 10);
   int rowH = 95, top0 = 590;
   float want = 0; (void)top0;
   int sy = (int)p.scroll;
@@ -1213,11 +1227,10 @@ static int npRow = 1, npCol = 2;
 // soft = like / lyrics / Up next: a 7% white key at rest; switched on it is the light key at 30% and becomes solid (dark icon) when focused
 static void npButton(const std::string& key, icons::Id id, int cx, int cy, int box, int iconSz, bool focused, bool key_, bool on, SDL_Color ic, int iconAlpha, bool soft = false) {
   float fa = anim("npk" + key, focused);
-  if (soft) {
+  if (soft) {   // icon at 70% when off; switched on: a light key at 70%, 90% when focused
     float onA = anim("npon" + key, on);
-    rr(cx - box / 2, cy - box / 2, box, box, 10, {255, 255, 255, 255}, (int)(18 * (1 - onA)));
-    if (onA > 0.01f) { float k = 0.30f + 0.70f * fa; rr(cx - box / 2, cy - box / 2, box, box, 10, {180, 187, 189, 255}, (int)(255 * k * onA)); }
-    if (onA > 0.01f && fa > 0.5f) ic = {42, 50, 53, 255}, iconAlpha = 255;
+    if (onA > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, 10, {180, 187, 189, 255}, (int)(255 * (0.70f + 0.20f * fa) * onA));
+    if (onA > 0.5f) { ic = {42, 50, 53, 255}; iconAlpha = 255; } else iconAlpha = iconAlpha * 70 / 100;
     icon(id, cx, cy, iconSz, ic, iconAlpha); return;
   }
   if (key_ && on) {
@@ -1299,6 +1312,16 @@ static void drawTextScaled(Font* f, const std::string& s, int x, int base, SDL_C
   SDL_Rect d{x, (int)y0, (int)(t.w * sc), (int)(t.h * sc)};
   SDL_SetTextureAlphaMod(t.t, std::max(0, std::min(255, alpha))); SDL_RenderCopy(R, t.t, nullptr, &d);
 }
+static void dotAA(float cx, float cy, float d, int a) {   // an anti-aliased disc at a fractional size and position, so a breathing dot moves smoothly
+  static SDL_Texture* t = nullptr;
+  if (!t) {
+    const int N = 96; SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, N, N, 32, SDL_PIXELFORMAT_ARGB8888);
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) { float dd = hypotf(x + .5f - N / 2.f, y + .5f - N / 2.f); float al = std::max(0.f, std::min(1.f, N / 2.f - dd + .5f)); ((Uint32*)((Uint8*)s->pixels + y * s->pitch))[x] = ((Uint32)(al * 255) << 24) | 0xffffff; }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1"); t = SDL_CreateTextureFromSurface(R, s); SDL_FreeSurface(s); SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+  }
+  SDL_SetTextureAlphaMod(t, (Uint8)std::max(0, std::min(255, a)));
+  SDL_FRect r{cx - d / 2, cy - d / 2, d, d}; SDL_RenderCopyF(R, t, nullptr, &r);
+}
 static void drawLyrics(float dt, float alpha) {
   const Song* s = player.cur(); if (!s || alpha <= 0.01f) return;
   SDL_Color white{255, 255, 255, 255}; Font* f = F(37, 2);
@@ -1348,19 +1371,30 @@ static void drawLyrics(float dt, float alpha) {
         float eo = lit * lit * (3 - 2 * lit);
         float da = 0.28f + 0.72f * lit, ds = 0.8f + 0.2f * eo;
         if (d == 2 && lit > 0.99f && p >= 0 && p < 1) ds *= 1.f + 0.18f * (0.5f - 0.5f * cosf((float)(now * 6.2831853 / 1.6)));
-        int sz = (int)(28 * ds);
-        rr(LY_X + 14 + d * 47 - sz / 2, (int)yc - sz / 2, sz, sz, sz / 2, white, (int)(255 * da * rowA));
+        float sz = 28.f * ds; dotAA(LY_X + 14 + d * 47, yc, sz, (int)(255 * da * rowA));
       }
     }
   }
   SDL_RenderSetClipRect(R, nullptr);
 }
 
+// Build the player's heavy pieces (big soft shadows, fonts, icons) one per frame while the app is idle, so opening Now Playing does not hitch.
+static void prewarm() {
+  static int step = 0; static bool done = false; if (done) return;
+  switch (step++) {
+    case 0: shGet(584, 584, 36); break;
+    case 1: shGet(584, 584, 80); break;
+    case 2: for (int px : {44, 32, 26, 22, 20, 24, 18}) { F(px, 0); F(px, 2); } F(37, 2); break;
+    case 3: icons::get(R, icons::Prev, 69); icons::get(R, icons::Next, 69); icons::get(R, icons::Play, 84); icons::get(R, icons::Pause, 84); break;
+    case 4: for (auto id : {icons::Shuffle, icons::Repeat, icons::Repeat1, icons::Heart, icons::HeartFill, icons::Quote, icons::List}) icons::get(R, id, 33); icons::get(R, icons::ChevDown, 34); break;
+    default: done = true;
+  }
+}
 static void drawNow(float dt) {
   const Song* s = player.cur();
   float now = nowSec(), q = qT.get(now), l = lT.get(now), lya = lyT.get(now);
   fillA(0, 0, W, H, {40, 40, 44, 255});
-  Tex* c = s ? coverGet(s->cover, 640) : nullptr;
+  Tex* c = s ? coverGet(s->cover, 641) : nullptr;
   if (c && c->blur) { SDL_Rect d{0, 0, W, H}; SDL_RenderCopy(R, c->blur, nullptr, &d); }
   fillA(0, 0, W, H, {0, 0, 0, 255}, 70);
   SDL_Color white{255, 255, 255, 255};
@@ -1382,7 +1416,7 @@ static void drawNow(float dt) {
   int aw = (int)(584 * sc), ax = (int)(mx(630, 465) - aw / 2), ay = (int)(mx(557, 474) - aw / 2);
   shadowCss(ax, ay, aw, aw, 584, 584, 14, 36, (int)(89 * (1 - pf)));
   shadowCss(ax, ay, aw, aw, 584, 584, 30, 80, (int)(127 * pf));
-  drawCover(s->cover, ax, ay, aw, aw, 640, false, 20);
+  drawCover(s->cover, ax, ay, aw, aw, 641, false, 16);
   drawText(F(44, 2), s->title, (int)metaX, (int)tY, white, (int)metaW);
   drawText(F(32, 0), s->artist, (int)metaX, (int)aY, white, (int)metaW, 0, 190);
   drawText(F(26, 0), s->album, (int)metaX, (int)alY, white, (int)metaW, 0, 140);
@@ -1764,6 +1798,18 @@ static std::vector<std::string> stateDirs() {
   return d;
 }
 static std::string clean(std::string x) { for (auto& c : x) if (c == '\t' || c == '\n' || c == '\r') c = ' '; return x; }
+// the folder for cached covers: next to the saved state, wherever that is writable; trimmed to about 120 MB when the app starts
+static std::string coverDirPath() {
+  static std::once_flag once; static std::string dir;
+  std::call_once(once, [] {
+    for (auto& d : stateDirs()) { std::string p = d + "/couchtunes-covers"; mkdir(p.c_str(), 0755); std::string t = p + "/.w"; FILE* f = fopen(t.c_str(), "wb"); if (f) { fclose(f); remove(t.c_str()); dir = p; break; } }
+    if (dir.empty()) return;
+    std::vector<std::pair<time_t, std::pair<std::string, off_t>>> fl; off_t total = 0;
+    if (DIR* dd = opendir(dir.c_str())) { while (dirent* e = readdir(dd)) { std::string n = e->d_name; if (n.size() < 5 || n.substr(n.size() - 4) != ".img") continue; struct stat st; if (stat((dir + "/" + n).c_str(), &st) == 0) { fl.push_back({st.st_mtime, {dir + "/" + n, st.st_size}}); total += st.st_size; } } closedir(dd); }
+    if (total > (150ll << 20)) { std::sort(fl.begin(), fl.end()); for (auto& f : fl) { if (total <= (100ll << 20)) break; remove(f.second.first.c_str()); total -= f.second.second; } }
+  });
+  return dir;
+}
 static bool stateOk = true;
 static void stateSave() {
   std::string out = "layout\t" + std::to_string(skLayout) + "\n";
@@ -2502,6 +2548,8 @@ int main(int argc, char** argv) {
     Uint32 now = SDL_GetTicks(); float dt = (now - last) / 1000.0f; last = now; if (dt > 0.1f) dt = 0.1f;
     fpsN++; if (now - fpsT >= 1000) { fps = fpsN; fpsN = 0; fpsT = now; }
     gdt = dt; pumpMain(); pumpCovers(); player.update();
+    if (const Song* cs = player.cur()) { static std::string lastCur; if (lastCur != cs->id) { lastCur = cs->id; askCover(cs->cover, 641, false); } }   // the player cover is ready before it is opened
+    if (signedIn && !loginOpen && frameNo > 40) prewarm();
 
     hits.clear();
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
