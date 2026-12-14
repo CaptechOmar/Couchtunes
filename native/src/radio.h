@@ -14,12 +14,13 @@
 
 struct RadioStream {
   std::mutex mu; std::vector<unsigned char> buf; size_t pos = 0;
-  std::atomic<bool> stopFlag{false}, started{false}, failed{false}, ended{false}, paused{false};
+  std::atomic<bool> stopFlag{false}, started{false}, failed{false}, ended{false}, paused{false}, resync{false};
   std::atomic<int> gen{0};
   mp3dec_t dec; std::vector<short> src; double srcPos = 0; int srcHz = 44100, outHz = 44100, outCh = 2;
 
+  struct Ctx { RadioStream* r; int my; };
   static size_t onData(char* p, size_t sz, size_t n, void* ud) {
-    RadioStream* r = (RadioStream*)ud; if (r->stopFlag) return 0;
+    Ctx* cx = (Ctx*)ud; RadioStream* r = cx->r; if (r->stopFlag || r->gen != cx->my) return 0;   // a stale thread from an earlier station must never feed the buffer
     std::lock_guard<std::mutex> l(r->mu);
     r->buf.insert(r->buf.end(), (unsigned char*)p, (unsigned char*)p + sz * n);
     if (r->buf.size() > (6u << 20) && r->pos > (1u << 20)) { r->buf.erase(r->buf.begin(), r->buf.begin() + r->pos); r->pos = 0; }
@@ -44,6 +45,7 @@ struct RadioStream {
   }
   void fill(short* out, int frames) {
     if (paused) { memset(out, 0, frames * 4); return; }
+    if (resync) { std::lock_guard<std::mutex> l(mu); pos = buf.size(); src.clear(); srcPos = 0; mp3dec_init(&dec); resync = false; }
     double step = (double)srcHz / outHz;
     for (int f = 0; f < frames; f++) {
       size_t i = (size_t)srcPos;
@@ -59,11 +61,11 @@ struct RadioStream {
   void start(const std::string& url, bool insecure) {
     stop();
     { std::lock_guard<std::mutex> l(mu); buf.clear(); pos = 0; src.clear(); srcPos = 0; }
-    mp3dec_init(&dec); stopFlag = false; started = false; failed = false; ended = false; paused = false;
+    mp3dec_init(&dec); stopFlag = false; started = false; failed = false; ended = false; paused = false; resync = false;
     int my = ++gen; int freq = 44100, ch = 2; Uint16 fmt = 0; Mix_QuerySpec(&freq, &fmt, &ch); outHz = freq; outCh = ch;
     std::thread([this, url, insecure, my] {
       CURL* c = curl_easy_init(); if (!c) { failed = true; return; }
-      curl_easy_setopt(c, CURLOPT_URL, url.c_str()); curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, onData); curl_easy_setopt(c, CURLOPT_WRITEDATA, this);
+      curl_easy_setopt(c, CURLOPT_URL, url.c_str()); curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, onData); Ctx cx{this, my}; curl_easy_setopt(c, CURLOPT_WRITEDATA, &cx);
       curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L); curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
       curl_easy_setopt(c, CURLOPT_USERAGENT, "Couchtunes");
       curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 100L); curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 20L);
