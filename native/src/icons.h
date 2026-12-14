@@ -13,7 +13,7 @@ namespace icons {
 struct P { float x, y; };
 struct Sub { std::vector<P> pts; bool closed = false; };
 struct Shape { std::string d; bool fill; bool stroke; float sw; };
-enum Id { Play, Pause, Next, Prev, Shuffle, Repeat, Repeat1, Heart, HeartFill, ChevDown, ChevRight, ChevLeft, Search, Sliders, Plus, List, Quote, Close, Speaker, Backspace, Check };
+enum Id { Play, Pause, Next, Prev, Shuffle, Repeat, Repeat1, Heart, HeartFill, ChevDown, ChevRight, ChevLeft, Search, Sliders, Plus, List, Quote, Close, Speaker, Backspace, Check, Keyboard, Radio };
 
 static std::string circle(float cx, float cy, float r) {
   char b[160]; snprintf(b, sizeof b, "M%g %gA%g %g 0 1 0 %g %gA%g %g 0 1 0 %g %gz", cx - r, cy, r, r, cx + r, cy, r, r, cx - r, cy); return b;
@@ -46,6 +46,8 @@ static std::vector<Shape> shapes(Id id) {
                         {circle(9, 9.3, 1.3), true, true, 1.6f}, {"M10.3 9.4c0 1.6-.7 2.7-2 3.3", false, true, 1.6f},
                         {circle(14.6, 9.3, 1.3), true, true, 1.6f}, {"M15.9 9.4c0 1.6-.7 2.7-2 3.3", false, true, 1.6f}};
     case Close: return {{"M18 6 6 18M6 6l12 12", false, true, 2.2f}};
+    case Keyboard: return {{rrect(2.5f, 5.5f, 19, 13, 2.6f), false, true, 2}, {"M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7 14.5h10", false, true, 2}};
+    case Radio: return {{rrect(3, 8, 18, 12, 2.5f), false, true, 1.8f}, {"M7 8 17 3", false, true, 1.8f}, {circle(9, 14, 2.6f), false, true, 1.8f}, {"M15 12.5h3M15 15.5h3", false, true, 1.8f}};
     case Check: return {{"m5 12 5 5L20 7", false, true, 2.4f}};
     case Backspace: return {{"M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zM18 9l-6 6M12 9l6 6", false, true, 2}};
     case Speaker: return {{"M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14", false, true, 2}};
