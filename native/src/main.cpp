@@ -916,15 +916,16 @@ static void drawLibView(LibView& v, float dt) {
   SDL_Rect clip{0, 120, 470, H - 120}; SDL_RenderSetClipRect(R, &clip);
   int fixedN = v.fav ? 3 : 4;
   float hlT = (float)(176 + v.side * 65 - ssy + (v.side >= fixedN ? 64 : 0));
-  float hlY = glideY("sidehl" + std::to_string(animCtx), hlT, !inNav);
+  float hlY = !inNav ? spr("sidehl" + std::to_string(animCtx), hlT, 190, 24) : (springs["sidehl" + std::to_string(animCtx)] = {hlT, 0}, hlT);
+  float hlV = fabsf(springs["sidehl" + std::to_string(animCtx)][1]); int stretch = std::min(26, (int)(hlV * 0.045f));
   { float fa = anim("sidehlA" + std::to_string(animCtx), !inNav && !v.grid), fb = anim("sidehlB" + std::to_string(animCtx), !inNav && v.grid);
-    if (fa > 0.01f) { shadowCss(68, (int)hlY, 382, 62, 382, 62, 8, 24, (int)(64 * fa)); rr(68, (int)hlY, 382, 62, 14, TH.focus, (int)(255 * fa)); }
-    if (fb > 0.01f) rr(68, (int)hlY, 382, 62, 14, {255, 255, 255, 255}, (int)((darkTheme ? 26 : 90) * fb)); }
+    if (fa > 0.01f) { shadowCss(68, (int)hlY - stretch / 2, 382, 62 + stretch, 382, 62, 8, 24, (int)(64 * fa)); rr(68, (int)hlY - stretch / 2, 382, 62 + stretch, 14 + stretch / 4, TH.focus, (int)(255 * fa)); }
+    if (fb > 0.01f) rr(68, (int)hlY - stretch / 2, 382, 62 + stretch, 14, {255, 255, 255, 255}, (int)((darkTheme ? 26 : 90) * fb)); }
   for (int i = 0; i < n; i++) {
     int y = 176 + i * 65 - ssy + (i >= fixedN ? 64 : 0);
     if (i == fixedN) drawText(F(20, 1), "GENRE", 90, y - 28, TH.fg3);
     bool foc = i == v.side && !inNav;
-    (void)foc; float fa = (!inNav && !v.grid) ? std::max(0.f, 1.f - fabsf(hlY - y) / 40.f) : 0.f;
+    (void)foc; float fa = (!inNav && !v.grid) ? std::max(0.f, 1.f - fabsf(hlY - y) / 31.f) : 0.f;
     drawText(F(26, 1), v.secs[i].label, 90, y + 40, fa > 0.5f ? TH.focusText : TH.fg, 340);
     int ii = i; addHit(68, y, 382, 62, [&v, ii] { v.side = ii; v.grid = false; v.sel = 0; v.scroll = 0; inNav = false; ensureSection(v, ii); });
   }
@@ -937,7 +938,6 @@ static void drawLibView(LibView& v, float dt) {
     v.scroll += (want - v.scroll) * std::min(1.0f, dt * 12); int sy = (int)v.scroll;
     SDL_Rect c2{480, 110, W - 480, H - 110}; SDL_RenderSetClipRect(R, &c2);
     drawText(F(40, 2), s.label, 500, 178 - sy, TH.fg);
-    rowGlide("lg" + std::to_string(animCtx), v.grid && !inNav, (float)(218 + v.sel * rowH - sy), 500, 1350, 92); g_noHL = true;
     for (int i = 0; i < (int)items.size(); i++) {
       int y = 218 + i * rowH - sy; if (y > H || y + rowH < 100) continue;
       bool foc = v.grid && !inNav && i == v.sel;
@@ -945,7 +945,6 @@ static void drawLibView(LibView& v, float dt) {
       drawSongRow(items[i], 500, y, 1350, 92, foc, v.col, true, -1, pn);
       int ii = i; addHit(500, y, 1350, 92, [&v, ii] { v.grid = true; v.sel = ii; v.col = 0; inNav = false; });
     }
-    g_noHL = false;
     if (v.sel + 12 >= (int)items.size()) feedMore(s.sf);
     if (items.empty() && s.sf->done) drawText(F(26, 0), "Nothing here yet", 500, 280, TH.fg3);
     SDL_RenderSetClipRect(R, nullptr);
@@ -1076,7 +1075,6 @@ static void drawPage(Page& p, float dt, size_t pi) {
   int listTop = by + 90;
   if (p.focus >= 2) { int need = listTop + (p.focus - 2 + 1) * rowH + sy - 1000; want = std::max(0, need); }
   p.scroll += (want - p.scroll) * std::min(1.0f, dt * 12);
-  rowGlide("pg" + std::to_string(animCtx), !inNav && p.focus >= 2, (float)(listTop + (p.focus - 2) * rowH), 745, 1098, 94); g_noHL = true;
   for (int i = 0; i < (int)p.songs.size(); i++) {
     int ry = listTop + i * rowH; if (ry > H || ry + rowH < 100) continue;
     bool foc = !inNav && p.focus == 2 + i;
@@ -1084,7 +1082,7 @@ static void drawPage(Page& p, float dt, size_t pi) {
     drawSongRow(p.songs[i], 745, ry, 1098, 94, foc, p.col, p.kind == 'p', p.kind == 'a' ? (p.songs[i].track ? p.songs[i].track : i + 1) : -1, pn);
     int ii = i; addHit(745, ry, 1098, 94, [pi, ii] { if (pi < pages.size()) { pages[pi].focus = 2 + ii; pages[pi].col = 0; inNav = false; } });
   }
-  g_noHL = false; SDL_RenderSetClipRect(R, nullptr);
+  SDL_RenderSetClipRect(R, nullptr);
 }
 
 // ---------------------------------------------------------------- Favorites (one scrolling page: songs, albums, artists)
@@ -1374,15 +1372,17 @@ static void drawNow(float dt) {
   drawText(F(32, 0), s->artist, (int)metaX, (int)aY, white, (int)metaW, 0, 190);
   drawText(F(26, 0), s->album, (int)metaX, (int)alY, white, (int)metaW, 0, 140);
   double e = player.elapsed(); double d = s->duration > 0 ? s->duration : 1;
-  if (s->radio) { float pulse = 0.5f + 0.5f * sinf(SDL_GetTicks() / 450.f); int cx0 = (int)lblL + 12, cy0 = (int)barY - 2;
-    for (int g = 5; g >= 1; g--) { int rd = 7 + g * 4; rr(cx0 - rd, cy0 - rd, 2 * rd, 2 * rd, rd, {255, 59, 48, 255}, (int)((10 + 14 * pulse) * (6 - g) / 5.f)); }
-    rr(cx0 - 7, cy0 - 7, 14, 14, 7, {255, 59, 48, 255}, 255); drawText(F(24, 2), "LIVE", cx0 + 24, cy0 + 8, white, 0, 0, 235); }
+  if (s->radio) { float pulse = 0.5f + 0.5f * sinf(SDL_GetTicks() / 380.f); int cx0 = (int)lblL + 12, cy0 = (int)barY - 2;
+    rr(cx0 - 8, cy0 - 8, 16, 16, 8, {255, 59, 48, 255}, (int)(70 + 185 * pulse));
+    drawText(F(24, 2), "LIVE", cx0 + 24, cy0 + 8, white, 0, 0, 235); }
   else {
   drawText(F(22, 0), mmss(e), (int)lblL, (int)barY + 7, white, 0, 0, 180); drawText(F(22, 0), mmss(d), (int)lblR, (int)barY + 7, white, 0, 2, 180);
   int bx = (int)barL, bw = (int)(barR - barL), by = (int)barY - 7;
-  float th = spr("npbar", npRow == 0 ? 21.f : 12.f, 520, 26);   // swells when focused, with a hint of overshoot
+  float th = 12.f + 9.f * anim("npbarf", npRow == 0);   // swells smoothly, no spring
   int bh = std::max(4, (int)th); rr(bx, by + 7 - bh / 2, bw, bh, bh / 2, white, 64);
-  int fw = (int)(bw * std::min(1.0, e / d)); if (fw > 0) rr(bx, by + 7 - bh / 2, std::max(fw, bh), bh, bh / 2, white, 255);
+  static double shown = 0; static std::string shownId; if (shownId != s->id) { shownId = s->id; shown = e; }
+  shown += (e - shown) * std::min(1.0, (double)gdt * 9.0); if (fabs(e - shown) < 0.02) shown = e;
+  int fw = (int)(bw * std::min(1.0, shown / d)); if (fw > 0) rr(bx, by + 7 - bh / 2, std::max(fw, bh), bh, bh / 2, white, 255);
   addHit(bx, by - 14, bw, 40, [] { npRow = 0; });
   }
   SDL_Color dim{255, 255, 255, 255};

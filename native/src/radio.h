@@ -14,7 +14,8 @@
 
 struct RadioStream {
   std::mutex mu; std::vector<unsigned char> buf; size_t pos = 0;
-  std::atomic<bool> stopFlag{false}, started{false}, failed{false}, ended{false}, paused{false}, resync{false};
+  std::atomic<bool> stopFlag{false}, started{false}, failed{false}, ended{false}, paused{false}, resync{false}, rebuf{true};
+  std::atomic<int> kbps{128};
   std::atomic<int> gen{0};
   mp3dec_t dec; std::vector<short> src; double srcPos = 0; int srcHz = 44100, outHz = 44100, outCh = 2;
 
@@ -39,18 +40,24 @@ struct RadioStream {
     pos += info.frame_bytes;
     if (n <= 0) return true;
     if (!started && getenv("COUCHTUNES_DEBUG")) fprintf(stderr, "radio: decoding %d Hz, %d ch\n", info.hz, info.channels);
-    srcHz = info.hz; started = true;
+    srcHz = info.hz; started = true; if (info.bitrate_kbps > 0) kbps = info.bitrate_kbps;
     for (int i = 0; i < n; i++) { short a = pcm[i * info.channels], b = info.channels > 1 ? pcm[i * info.channels + 1] : a; src.push_back(a); src.push_back(b); }
     return true;
   }
   void fill(short* out, int frames) {
     if (paused) { memset(out, 0, frames * 4); return; }
-    if (resync) { std::lock_guard<std::mutex> l(mu); pos = buf.size(); src.clear(); srcPos = 0; mp3dec_init(&dec); resync = false; }
+    if (resync) { std::lock_guard<std::mutex> l(mu); pos = buf.size(); src.clear(); srcPos = 0; mp3dec_init(&dec); resync = false; rebuf = true; }
+    if (rebuf) {   // (re)fill a cushion of about 3 s so a slow network gives one short pause, not stutter
+      size_t avail; { std::lock_guard<std::mutex> l(mu); avail = buf.size() - std::min(pos, buf.size()); }
+      size_t need = std::max<size_t>(24000, (size_t)kbps * 125 * 3);
+      if (avail < need && !ended) { memset(out, 0, frames * 4); return; }
+      rebuf = false;
+    }
     double step = (double)srcHz / outHz;
     for (int f = 0; f < frames; f++) {
       size_t i = (size_t)srcPos;
       while ((i + 2) * 2 > src.size()) { if (!decodeMore()) break; }
-      if ((i + 2) * 2 > src.size()) { memset(out + f * 2, 0, (frames - f) * 4); return; }   // buffering: silence
+      if ((i + 2) * 2 > src.size()) { memset(out + f * 2, 0, (frames - f) * 4); rebuf = true; return; }   // buffering: silence
       double fr = srcPos - i;
       out[f * 2] = (short)(src[i * 2] + (src[(i + 1) * 2] - src[i * 2]) * fr);
       out[f * 2 + 1] = (short)(src[i * 2 + 1] + (src[(i + 1) * 2 + 1] - src[i * 2 + 1]) * fr);
@@ -61,7 +68,7 @@ struct RadioStream {
   void start(const std::string& url, bool insecure) {
     stop();
     { std::lock_guard<std::mutex> l(mu); buf.clear(); pos = 0; src.clear(); srcPos = 0; }
-    mp3dec_init(&dec); stopFlag = false; started = false; failed = false; ended = false; paused = false; resync = false;
+    mp3dec_init(&dec); stopFlag = false; started = false; failed = false; ended = false; paused = false; resync = false; rebuf = true;
     int my = ++gen; int freq = 44100, ch = 2; Uint16 fmt = 0; Mix_QuerySpec(&freq, &fmt, &ch); outHz = freq; outCh = ch;
     std::thread([this, url, insecure, my] {
       CURL* c = curl_easy_init(); if (!c) { failed = true; return; }
