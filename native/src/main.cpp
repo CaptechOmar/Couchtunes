@@ -187,7 +187,7 @@ static Font* F(int px, int weight = 0) {
   return fonts[k] = f;
 }
 
-struct Tex { SDL_Texture* t = nullptr; SDL_Texture* blur = nullptr; int w = 0, h = 0; int used = 0; };
+struct Tex { SDL_Texture* t = nullptr; SDL_Texture* blur = nullptr; int w = 0, h = 0; int used = 0; bool hasAcc = false; SDL_Color acc{255, 255, 255, 255}, ink{30, 38, 42, 255}; };
 
 static std::map<std::string, Tex> textCache;
 static int textDeferredFrame = -100; static Uint32 splashRelease = 0;
@@ -332,13 +332,30 @@ static void icon(icons::Id id, int cx, int cy, int size, SDL_Color c, int a = 25
 
 // ---------------------------------------------------------------- covers (decoded on workers, uploaded on the main thread)
 
-struct CoverData { SDL_Surface* sf = nullptr; SDL_Surface* tiny = nullptr; };
+struct CoverData { SDL_Surface* sf = nullptr; SDL_Surface* tiny = nullptr; bool hasAcc = false; SDL_Color acc{255, 255, 255, 255}, ink{30, 38, 42, 255}; };
 static std::mutex coverMu;
 static std::map<std::string, CoverData> coverReady;
 static std::set<std::string> coverAsked; static std::atomic<int> coversPending{0}; static bool perfShow = false;
 static std::map<std::string, Tex> coverTex;
 
 // Average the cover down to 64x36 and blur it a few times; stretched with linear filtering it makes a smooth background.
+// A light tint and a dark ink taken from the cover, for the player buttons (like the examples: a pale version of the cover's main colour)
+static void hslToRgb(float h, float s, float l, SDL_Color& o) {
+  auto f = [&](float n) { float k = fmodf(n + h / 30.f, 12.f), a = s * std::min(l, 1 - l); return l - a * std::max(-1.f, std::min(std::min(k - 3, 9 - k), 1.f)); };
+  o = {(Uint8)(f(0) * 255), (Uint8)(f(8) * 255), (Uint8)(f(4) * 255), 255};
+}
+static void accentFromHue(float h, float s, SDL_Color& acc, SDL_Color& ink) { hslToRgb(h, std::max(0.28f, std::min(0.65f, s)), 0.80f, acc); hslToRgb(h, 0.45f, 0.15f, ink); }
+static void accentFromSurface(SDL_Surface* s, SDL_Color& acc, SDL_Color& ink) {
+  double R_ = 0, G_ = 0, B_ = 0, W_ = 0;
+  for (int y = 0; y < 24; y++) for (int x = 0; x < 24; x++) {
+    Uint32 p = ((Uint32*)((Uint8*)s->pixels + (y * s->h / 24) * s->pitch))[x * s->w / 24];
+    float r = ((p >> 16) & 255) / 255.f, g = ((p >> 8) & 255) / 255.f, b = (p & 255) / 255.f, mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b)), sat = mx > 0 ? (mx - mn) / mx : 0;
+    double w = 0.04 + sat * sat * mx; R_ += r * w; G_ += g * w; B_ += b * w; W_ += w;
+  }
+  float r = R_ / W_, g = G_ / W_, b = B_ / W_, mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b)), d = mx - mn, h = 0, sat = mx > 0 ? d / mx : 0;
+  if (d > 1e-4f) { if (mx == r) h = fmodf((g - b) / d, 6.f); else if (mx == g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h *= 60; if (h < 0) h += 360; }
+  accentFromHue(h, sat, acc, ink);
+}
 static SDL_Surface* blurredTiny(SDL_Surface* s) {
   const int tw = 64, th = 36;
   SDL_Surface* t = SDL_CreateRGBSurfaceWithFormat(0, tw, th, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -415,7 +432,7 @@ static void askCover(const std::string& id, int size, bool circle) {
         for (int y = 0; y < 36; y++) for (int x = 0; x < 64; x++) { float r = base.r, g = base.g, b = base.b;
           for (auto& q : bl) { float d = hypotf(x / 64.f - q.x, (y / 36.f - q.y) * 36.f / 64.f) / q.r; float a = std::max(0.f, 1 - d); SDL_Color bc = hslC((float)q.hue, .85f, q.l); r += (bc.r - r) * a; g += (bc.g - g) * a; b += (bc.b - b) * a; }
           ((Uint32*)((Uint8*)tn->pixels + y * tn->pitch))[x] = 0xff000000u | ((int)r << 16) | ((int)g << 8) | (int)b; }
-        cd.tiny = tn;
+        cd.tiny = tn; accentFromHue((float)radioHue(id.substr(6)), 0.6f, cd.acc, cd.ink); cd.hasAcc = true;
       }
       roundCorners(sf, circle ? gs / 2.0f : gs * coverRadius(size)); cd.sf = sf;
       std::lock_guard<std::mutex> l(coverMu); coverReady[k] = cd; coversPending--; return;
@@ -428,7 +445,7 @@ static void askCover(const std::string& id, int size, bool circle) {
         SDL_Surface* s = SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_ARGB8888, 0); SDL_FreeSurface(raw);
         if (s) {
           if (size >= 500) {   // a tiny copy, stretched over the screen, becomes the blurred Now Playing background
-            cd.tiny = blurredTiny(s);
+            cd.tiny = blurredTiny(s); accentFromSurface(s, cd.acc, cd.ink); cd.hasAcc = true;
           }
           roundCorners(s, circle ? std::min(s->w, s->h) / 2.0f : std::min(s->w, s->h) * coverRadius(size));
           cd.sf = s;
@@ -449,6 +466,7 @@ static void pumpCovers() {
       SDL_SetTextureBlendMode(t.t, SDL_BLENDMODE_BLEND); SDL_FreeSurface(g.second.sf);
     }
     if (g.second.tiny) { SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1"); t.blur = SDL_CreateTextureFromSurface(R, g.second.tiny); SDL_FreeSurface(g.second.tiny); }
+    t.hasAcc = g.second.hasAcc; t.acc = g.second.acc; t.ink = g.second.ink;
     coverTex[g.first] = t;
   }
   if (frameNo % 240 == 0 && coverTex.size() > 220) {   // forget covers that have not been on screen for a while
@@ -1242,13 +1260,15 @@ static void favCmd(Cmd c) {
 static int npCol2 = 0;
 static int npRow = 1, npCol = 2;
 // one of the player's buttons: a soft white square when focused, or a light key when switched on (Shuffle, Repeat, Lyrics, Up next)
+static SDL_Color npAcc{235, 240, 242, 255}, npInk{30, 38, 42, 255};
 // soft = like / lyrics / Up next: a 7% white key at rest; switched on it is the light key at 30% and becomes solid (dark icon) when focused
 static void npButton(const std::string& key, icons::Id id, int cx, int cy, int box, int iconSz, bool focused, bool key_, bool on, SDL_Color ic, int iconAlpha, bool soft = false) {
   float fa = anim("npk" + key, focused);
-  if (soft) {   // icon at 40%; on: a light key at 40%, 60% when focused; focused but off: dark icon on the 40% highlight (drawn by the water drop)
+  if (soft) {   // like the reference player: off = a tinted icon, no background; on = a solid pale key from the cover's colour with a dark icon
     float onA = anim("npon" + key, on);
-    if (onA > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, 10, {180, 187, 189, 255}, (int)(255 * (0.40f + 0.20f * fa) * onA));
-    if (onA > 0.5f || fa > 0.5f) { ic = {42, 50, 53, 255}; iconAlpha = 255; } else iconAlpha = iconAlpha * 40 / 100;
+    bool white = ic.r == 255 && ic.g == 255 && ic.b == 255;
+    if (onA > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, 12, npAcc, (int)(255 * (0.88f + 0.12f * fa) * onA));
+    if (onA > 0.5f || fa > 0.5f) { ic = npInk; iconAlpha = 255; } else { if (white) ic = npAcc; iconAlpha = 235; }
     icon(id, cx, cy, iconSz, ic, iconAlpha); return;
   }
   if (key_ && on) {
@@ -1413,6 +1433,7 @@ static void drawNow(float dt) {
   float now = nowSec(), q = qT.get(now), l = lT.get(now), lya = lyT.get(now);
   fillA(0, 0, W, H, {40, 40, 44, 255});
   Tex* c = s ? coverGet(s->cover, 641) : nullptr;
+  if (c && c->hasAcc) { npAcc = c->acc; npInk = c->ink; } else { npAcc = {235, 240, 242, 255}; npInk = {30, 38, 42, 255}; }
   if (c && c->blur) { SDL_Rect d{0, 0, W, H}; SDL_RenderCopy(R, c->blur, nullptr, &d); }
   fillA(0, 0, W, H, {0, 0, 0, 255}, 70);
   SDL_Color white{255, 255, 255, 255};
