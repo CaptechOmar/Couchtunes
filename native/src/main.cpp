@@ -190,13 +190,14 @@ static Font* F(int px, int weight = 0) {
 struct Tex { SDL_Texture* t = nullptr; SDL_Texture* blur = nullptr; int w = 0, h = 0; int used = 0; };
 
 static std::map<std::string, Tex> textCache;
+static int textDeferredFrame = -100; static Uint32 splashRelease = 0;
 static int textBudget = 3; static bool textDefer = false;   // new strings drawn per frame: a screen full of fresh text appears over a few frames instead of one long stall
 static Tex text(Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
   if (s.empty() || !f) return {};
   std::string k = std::to_string((uintptr_t)f) + "|" + std::to_string(maxW) + "|" + std::to_string(c.r) + "," + std::to_string(c.g) + "," + std::to_string(c.b) + "|" + s;
   auto it = textCache.find(k);
   if (it != textCache.end()) return it->second;
-  if (textDefer) { if (textBudget <= 0) return {}; textBudget--; }
+  if (textDefer) { if (textBudget <= 0) { textDeferredFrame = frameNo; return {}; } textBudget--; }
   if (textCache.size() > 900) { for (auto& e : textCache) SDL_DestroyTexture(e.second.t); textCache.clear(); }
   std::string base = s, shown = s;
   SDL_Surface* sf = renderText(f, shown, c);
@@ -2610,7 +2611,13 @@ int main(int argc, char** argv) {
     else drawSettings(dt);
     drawKeys(dt); drawQuit(dt);
     if (splashTex) {   // same red note splash the TV shows while launching, held a moment, then fading out
-      float t = (SDL_GetTicks() - splashT0) / 1000.f, a = t < 0.9f ? 1.f : 1.f - (t - 0.9f) / 0.4f;
+      // the splash stays until the first screen is complete (data, covers and text), at least 0.9 s and at most 8 s
+      Uint32 nowT = SDL_GetTicks();
+      if (!splashRelease) {
+        bool ready = loginOpen || (signedIn && !rows.empty() && !rows[0].feed->items.empty() && coversPending.load() == 0 && frameNo - textDeferredFrame > 4);
+        if ((ready && nowT - splashT0 > 900) || nowT - splashT0 > 8000) splashRelease = nowT;
+      }
+      float a = !splashRelease ? 1.f : 1.f - (nowT - splashRelease) / 400.f;
       if (a <= 0) { SDL_DestroyTexture(splashTex); splashTex = nullptr; }
       else { SDL_SetTextureAlphaMod(splashTex, (Uint8)(255 * a)); SDL_SetTextureBlendMode(splashTex, SDL_BLENDMODE_BLEND); SDL_RenderCopy(R, splashTex, nullptr, nullptr); }
     }
