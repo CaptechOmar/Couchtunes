@@ -64,7 +64,7 @@ class Pool {
   void push(std::function<void()> f) { { std::lock_guard<std::mutex> l(m); q.push_back(std::move(f)); } cv.notify_one(); }
  private:
   void run() {
-    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 8);   // background work must not starve the drawing thread
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 4);   // background work must not starve the drawing thread
     for (;;) {
       std::function<void()> f;
       { std::unique_lock<std::mutex> l(m); cv.wait(l, [this] { return stop || !q.empty(); }); if (stop && q.empty()) return; f = std::move(q.front()); q.pop_front(); }
@@ -2556,14 +2556,15 @@ int main(int argc, char** argv) {
     fpsN++; if (now - fpsT >= 1000) { fps = fpsN; fpsN = 0; fpsT = now; }
     gdt = dt; pumpMain(); pumpCovers(); player.update();
     if (const Song* cs = player.cur()) { static std::string lastCur; if (lastCur != cs->id) { lastCur = cs->id; askCover(cs->cover, 641, false); } }   // the player cover is ready before it is opened
-    if (signedIn && !loginOpen && frameNo > 40) prewarm();
-    if (signedIn && !loginOpen && frameNo % 2 == 0) {   // render the card texts of every row ahead of time (shaping Arabic and Latin text is slow on the TV), a few per frame
+    bool idleNow = signedIn && !loginOpen && frameNo > 60 && coversPending.load() == 0;   // extra preparation only once the covers on screen have arrived
+    if (idleNow) prewarm();
+    if (idleNow && frameNo % 2 == 0) {   // render the card texts of every row ahead of time (shaping Arabic and Latin text is slow on the TV), a few per frame
       int budget = 3; Font* ft = F(22, 0); Font* fs = F(20, 0); Font* fr = F(30, 2);
       for (auto& row : rows) { if (budget <= 0) break; size_t b0 = textCache.size(); text(fr, row.title, TH.fg, 0); if (textCache.size() != b0) budget--;
         int n = std::min<int>(10, (int)row.feed->items.size());
         for (int i = 0; i < n && budget > 0; i++) { auto& c = row.feed->items[i]; b0 = textCache.size(); text(ft, c.title, TH.fg, 236); if (textCache.size() != b0) budget--; b0 = textCache.size(); text(fs, c.sub, TH.fg3, 236); if (textCache.size() != b0) budget--; } }
     }
-    if (signedIn && !loginOpen && frameNo % 12 == 0) for (auto& row : rows) { int n = std::min<int>(9, (int)row.feed->items.size()); for (int i = 0; i < n; i++) askCover(row.feed->items[i].cover, 360, row.feed->items[i].kind == 'r'); }   // the first cards of every Listen now row load before they are scrolled to
+    if (idleNow && frameNo % 12 == 0) for (auto& row : rows) { int n = std::min<int>(9, (int)row.feed->items.size()); for (int i = 0; i < n; i++) askCover(row.feed->items[i].cover, 360, row.feed->items[i].kind == 'r'); }   // the first cards of every Listen now row load before they are scrolled to
 
     hits.clear();
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
