@@ -1262,9 +1262,15 @@ static int npRow = 1, npCol = 2;
 // one of the player's buttons: a soft white square when focused, or a light key when switched on (Shuffle, Repeat, Lyrics, Up next)
 static SDL_Color npAcc{235, 240, 242, 255}, npInk{30, 38, 42, 255};
 // soft = like / lyrics / Up next: a 7% white key at rest; switched on it is the light key at 30% and becomes solid (dark icon) when focused
-static void npButton(const std::string& key, icons::Id id, int cx, int cy, int box, int iconSz, bool focused, bool key_, bool on, SDL_Color ic, int iconAlpha, bool soft = false) {
+static void npButton(const std::string& key, icons::Id id, int cx, int cy, int box, int iconSz, bool focused, bool key_, bool on, SDL_Color ic, int iconAlpha, int soft = 0) {   // soft: 1 = like (40% icon), 2 = lyrics / Up next (tinted from the cover)
   float fa = anim("npk" + key, focused);
-  if (soft) {   // like the reference player: off = a tinted icon, no background; on = a solid pale key from the cover's colour with a dark icon
+  if (soft == 1) {   // like: icon at 40%, a light key at 40% (60% focused) when on, dark icon when focused
+    float onA = anim("npon" + key, on);
+    if (onA > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, 10, {180, 187, 189, 255}, (int)(255 * (0.40f + 0.20f * fa) * onA));
+    if (onA > 0.5f || fa > 0.5f) { ic = {42, 50, 53, 255}; iconAlpha = 255; } else iconAlpha = iconAlpha * 40 / 100;
+    icon(id, cx, cy, iconSz, ic, iconAlpha); return;
+  }
+  if (soft == 2) {   // like the reference player: off = a tinted icon, no background; on = a solid pale key from the cover's colour with a dark icon
     float onA = anim("npon" + key, on);
     bool white = ic.r == 255 && ic.g == 255 && ic.b == 255;
     if (onA > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, 12, npAcc, (int)(255 * (0.88f + 0.12f * fa) * onA));
@@ -1510,14 +1516,14 @@ static void drawNow(float dt) {
   }
   for (int i = 0; i < 5; i++) {
     int x = cxs[i]; if (s->radio && i == 4) continue;
-    if (s->radio && i == 0) npButton("r2", bs[i].id, x, (int)ctlY, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, true, bs[i].on, dim, 255, true);
+    if (s->radio && i == 0) npButton("r2", bs[i].id, x, (int)ctlY, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, true, bs[i].on, dim, 255, 2);
     else npButton("c" + std::to_string(i), bs[i].id, x, (int)ctlY, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, bs[i].key, bs[i].on, dim, bs[i].a);
     int ii = i; addHit(x - 48, (int)ctlY - 48, 96, 96, [ii] { npRow = 1; npCol = ii; });
   }
   for (int i = 0; i < 3; i++) {
     int x = axs[i]; if (s->radio) continue;
     bool on = (i == 1 && npMode == 2) || (i == 2 && npMode == 1);
-    npButton("r" + std::to_string(i), ids[i], x, (int)actY, 50, 33, npRow == 2 && npCol2 == i, i > 0, on, (i == 0 && s->starred) ? SDL_Color{255, 90, 110, 255} : white, 255, true);
+    npButton("r" + std::to_string(i), ids[i], x, (int)actY, 50, 33, npRow == 2 && npCol2 == i, i > 0, on, (i == 0 && s->starred) ? SDL_Color{255, 90, 110, 255} : white, 255, i == 0 ? 1 : 2);
     int ii = i; addHit(x - 36, (int)actY - 36, 72, 72, [ii] { npRow = 2; npCol2 = ii; });
   }
   if (player.loading) drawText(F(24, 0), "Loading\xE2\x80\xA6", (int)metaX, 790, white, 0, 0, 180);
