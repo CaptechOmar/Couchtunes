@@ -1274,7 +1274,8 @@ static void npButton(const std::string& key, icons::Id id, int cx, int cy, int b
     float onA = anim("npon" + key, on);
     bool white = ic.r == 255 && ic.g == 255 && ic.b == 255;
     if (onA > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, 12, npAcc, (int)(255 * (0.88f + 0.12f * fa) * onA));
-    if (onA > 0.5f || fa > 0.5f) { ic = npInk; iconAlpha = 255; } else { if (white) ic = npAcc; iconAlpha = 235; }
+    bool red = ic.r == 255 && ic.g == 84;   // a liked heart keeps the original's red (#ff5468)
+    if (red) iconAlpha = 255; else if (onA > 0.5f || fa > 0.5f) { ic = npInk; iconAlpha = 255; } else { if (white) ic = npAcc; iconAlpha = 235; }
     icon(id, cx, cy, iconSz, ic, iconAlpha); return;
   }
   if (key_ && on) {
@@ -1493,7 +1494,7 @@ static void drawNow(float dt) {
   {
     bool have = false; float tx = 0, ty = 0, tw_ = 0, th_ = 0; bool keyOn = false;
     if (npRow == 1 && npCol >= 0 && npCol < 5) { have = true; tx = (float)cxs[npCol]; ty = ctlY; tw_ = th_ = (float)bs[npCol].box; keyOn = bs[npCol].key && bs[npCol].on; }
-    else if (npRow == 2 && npCol2 >= 0 && npCol2 < 3) { have = true; tx = (float)axs[npCol2]; ty = actY; tw_ = th_ = 50; keyOn = npCol2 > 0 && ((npCol2 == 1 && npMode == 2) || (npCol2 == 2 && npMode == 1)); }
+    else if (npRow == 2 && npCol2 >= 0 && npCol2 < 3) { have = true; tx = (float)axs[npCol2]; ty = actY; tw_ = th_ = 50; keyOn = (npCol2 == 0 && s->starred) || (npCol2 == 1 && npMode == 2) || (npCol2 == 2 && npMode == 1); }
     // water-drop: the highlight on the button we left shrinks away while a new one swells on the button we land on
     static float cur[4] = {0, 0, 0, 0}, prv[4] = {0, 0, 0, 0}; static int curId = -2; static bool curShow = false, prvShow = false; static int curAl = 56, prvAl = 56; static float prog = 1;
     int id = have ? npRow * 10 + (npRow == 1 ? npCol : npCol2) : -1;
@@ -1522,8 +1523,8 @@ static void drawNow(float dt) {
   }
   for (int i = 0; i < 3; i++) {
     int x = axs[i]; if (s->radio) continue;
-    bool on = (i == 1 && npMode == 2) || (i == 2 && npMode == 1);
-    npButton("r" + std::to_string(i), ids[i], x, (int)actY, 50, 33, npRow == 2 && npCol2 == i, i > 0, on, (i == 0 && s->starred) ? SDL_Color{255, 90, 110, 255} : white, 255, i == 0 ? 1 : 2);
+    bool on = (i == 0 && s->starred) || (i == 1 && npMode == 2) || (i == 2 && npMode == 1);   // liked = on, like lyrics and Up next
+    npButton("r" + std::to_string(i), ids[i], x, (int)actY, 50, 33, npRow == 2 && npCol2 == i, true, on, (i == 0 && s->starred) ? SDL_Color{255, 84, 104, 255} : white, 255, 2);
     int ii = i; addHit(x - 36, (int)actY - 36, 72, 72, [ii] { npRow = 2; npCol2 = ii; });
   }
   if (player.loading) drawText(F(24, 0), "Loading\xE2\x80\xA6", (int)metaX, 790, white, 0, 0, 180);
@@ -2647,9 +2648,9 @@ int main(int argc, char** argv) {
     if (splashTex) {   // same red note splash the TV shows while launching, held a moment, then fading out
       // the splash stays until the first screen is complete (data, covers and text), at least 0.9 s and at most 8 s
       Uint32 nowT = SDL_GetTicks();
-      if (!splashRelease) {
+      if (!splashRelease) {   // (at least 1.9 s)
         bool ready = loginOpen || (signedIn && !rows.empty() && !rows[0].feed->items.empty() && coversPending.load() == 0 && frameNo - textDeferredFrame > 4);
-        if ((ready && nowT - splashT0 > 900) || nowT - splashT0 > 8000) splashRelease = nowT;
+        if ((ready && nowT - splashT0 > 1900) || nowT - splashT0 > 8000) splashRelease = nowT;
       }
       float a = !splashRelease ? 1.f : 1.f - (nowT - splashRelease) / 400.f;
       if (a <= 0) { SDL_DestroyTexture(splashTex); splashTex = nullptr; }
