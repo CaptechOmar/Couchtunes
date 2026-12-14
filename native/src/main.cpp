@@ -477,6 +477,7 @@ static int setQuality = 320, setSkipB = 10, setSkipF = 10;   // streaming bitrat
 struct Player {
   std::vector<Song> queue, orig; int idx = -1;
   Mix_Music* mus = nullptr; std::string data; RadioStream radio; bool radioOn = false;
+  bool scrobbled = false;
   bool loading = false, playing = false, paused = false, shuffle = false; int repeat = 0;   // 0 off, 1 all, 2 one
   Uint32 startedAt = 0, pausedAt = 0, pausedTotal = 0;
   std::string error; int token = 0;
@@ -518,7 +519,7 @@ struct Player {
     pool.push([this, my, id, i, forceMp3] {
       std::string body; long code = 0;
       bool ok = httpGet(apiUrl("stream", "id=" + urlEnc(id) + (setQuality || forceMp3 ? "&format=mp3&maxBitRate=" + std::to_string(setQuality ? setQuality : 320) : std::string("&format=raw"))), body, &code);
-      postMain([this, my, ok, code, i, forceMp3, body = std::move(body)]() mutable {
+      postMain([this, my, ok, code, i, forceMp3, id, body = std::move(body)]() mutable {
         if (my != token) return;
         loading = false;
         if (!ok) { error = "Could not load the song (" + std::to_string(code) + ")"; return; }
@@ -527,11 +528,17 @@ struct Player {
         if (!mus && !forceMp3) { data.clear(); start(i, true); return; }   // a format this TV cannot decode (FLAC, for example): ask the server for an MP3 instead
         if (!mus) error = std::string("Cannot play this format: ") + Mix_GetError();
         else if (Mix_PlayMusic(mus, 1) != 0) error = std::string("Audio error: ") + Mix_GetError();
-        else { playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; }
+        else { playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; scrobbled = false; scrobble(id, false); }   // tell the server what is playing now
       });
     });
   }
+  static void scrobble(const std::string& id, bool submission) {
+    pool.push([id, submission] { std::string err; apiCall("scrobble", "id=" + urlEnc(id) + (submission ? "&submission=true" : "&submission=false"), &err); });
+  }
   void update() {
+    if (!radioOn && playing && !paused && !scrobbled && idx >= 0 && idx < (int)queue.size()) {   // counted as played after half the song (at most 4 minutes) and at least 15 seconds, like the original
+      double e = elapsed(), d = queue[idx].duration; if (e > 15 && e > std::min(d * 0.5, 240.0)) { scrobbled = true; scrobble(queue[idx].id, true); }
+    }
     if (radioOn) { if (radio.failed) { radioOn = false; radio.stop(); playing = false; error = "Couldn't play this station. It may be offline."; } return; }
     if (playing && !paused && !Mix_PlayingMusic()) {
       playing = false;
