@@ -370,7 +370,11 @@ static SDL_Color hslC(float h, float sat, float l) {
   if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; } else if (h < 180) { g = c; b = x; } else if (h < 240) { g = x; b = c; } else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
   return {(Uint8)((r + m) * 255), (Uint8)((g + m) * 255), (Uint8)((b + m) * 255), 255};
 }
-static int radioHue(const std::string& n) { unsigned h = 0; for (unsigned char c : n) h = (h * 31 + c) % 360; return (int)h; }
+static std::map<std::string, int> radioIdx;   // station name -> position, filled before any cover is asked
+static int radioHue(const std::string& n) {
+  auto it = radioIdx.find(n); if (it != radioIdx.end()) return (int)fmodf(it->second * 137.508f + 24.f, 360.f);   // the golden angle keeps neighbours far apart
+  unsigned h = 2166136261u; for (unsigned char c : n) { h ^= c; h *= 16777619u; } return (int)(h % 360);
+}
 static std::string coverKey(const std::string& id, int size, bool round) { return id + "#" + std::to_string(size) + (round ? "c" : "r"); }
 static void askCover(const std::string& id, int size, bool circle) {
   if (id.empty()) return;
@@ -593,7 +597,7 @@ static void loadRadios() {
       st.push_back(sg);
     }
     postMain([st] {
-      radios = st; if (st.empty()) return;
+      radios = st; if (st.empty()) return; radioIdx.clear(); for (int i = 0; i < (int)st.size(); i++) radioIdx[st[i].title] = i;
       auto f = std::make_shared<CardFeed>(); f->done = true;
       for (auto& sg : st) {
         std::string host = sg.home; for (const char* pre : {"https://", "http://"}) if (host.rfind(pre, 0) == 0) host = host.substr(strlen(pre));
@@ -916,9 +920,9 @@ static void drawLibView(LibView& v, float dt) {
   SDL_Rect clip{0, 120, 470, H - 120}; SDL_RenderSetClipRect(R, &clip);
   int fixedN = v.fav ? 3 : 4;
   float hlT = (float)(176 + v.side * 65 - ssy + (v.side >= fixedN ? 64 : 0));
-  float hlY = !inNav ? spr("sidehl" + std::to_string(animCtx), hlT, 190, 24) : (springs["sidehl" + std::to_string(animCtx)] = {hlT, 0}, hlT);
-  float hlV = fabsf(springs["sidehl" + std::to_string(animCtx)][1]); int stretch = std::min(26, (int)(hlV * 0.045f));
-  { float fa = anim("sidehlA" + std::to_string(animCtx), !inNav && !v.grid), fb = anim("sidehlB" + std::to_string(animCtx), !inNav && v.grid);
+  float hlY = !inNav ? spr(std::string("sidehl") + (v.fav ? "f" : "l"), hlT, 190, 24) : (springs[std::string("sidehl") + (v.fav ? "f" : "l")] = {hlT, 0}, hlT);
+  float hlV = fabsf(springs[std::string("sidehl") + (v.fav ? "f" : "l")][1]); int stretch = std::min(26, (int)(hlV * 0.045f));
+  { float fa = anim(std::string("sidehlA") + (v.fav ? "f" : "l"), !inNav && !v.grid), fb = anim(std::string("sidehlB") + (v.fav ? "f" : "l"), !inNav && v.grid);
     if (fa > 0.01f) { shadowCss(68, (int)hlY - stretch / 2, 382, 62 + stretch, 382, 62, 8, 24, (int)(64 * fa)); rr(68, (int)hlY - stretch / 2, 382, 62 + stretch, 14 + stretch / 4, TH.focus, (int)(255 * fa)); }
     if (fb > 0.01f) rr(68, (int)hlY - stretch / 2, 382, 62 + stretch, 14, {255, 255, 255, 255}, (int)((darkTheme ? 26 : 90) * fb)); }
   for (int i = 0; i < n; i++) {
@@ -1206,16 +1210,20 @@ static void favCmd(Cmd c) {
 static int npCol2 = 0;
 static int npRow = 1, npCol = 2;
 // one of the player's buttons: a soft white square when focused, or a light key when switched on (Shuffle, Repeat, Lyrics, Up next)
-static void npButton(const std::string& key, icons::Id id, int cx, int cy, int box, int iconSz, bool focused, bool key_, bool on, SDL_Color ic, int iconAlpha) {
+// soft = like / lyrics / Up next: a 7% white key at rest; switched on it is the light key at 30% and becomes solid (dark icon) when focused
+static void npButton(const std::string& key, icons::Id id, int cx, int cy, int box, int iconSz, bool focused, bool key_, bool on, SDL_Color ic, int iconAlpha, bool soft = false) {
   float fa = anim("npk" + key, focused);
-  SDL_Color white{255, 255, 255, 255};
-  int r = key_ ? 10 : 20;
+  if (soft) {
+    float onA = anim("npon" + key, on);
+    rr(cx - box / 2, cy - box / 2, box, box, 10, {255, 255, 255, 255}, (int)(18 * (1 - onA)));
+    if (onA > 0.01f) { float k = 0.30f + 0.70f * fa; rr(cx - box / 2, cy - box / 2, box, box, 10, {180, 187, 189, 255}, (int)(255 * k * onA)); }
+    if (onA > 0.01f && fa > 0.5f) ic = {42, 50, 53, 255}, iconAlpha = 255;
+    icon(id, cx, cy, iconSz, ic, iconAlpha); return;
+  }
   if (key_ && on) {
-    int rr_ = 10 + (int)(6 * fa);   // switched on: rounder when hovered or focused
-    rr(cx - box / 2, cy - box / 2, box, box, rr_, {180, 187, 189, 255}, 255);
+    rr(cx - box / 2, cy - box / 2, box, box, 10, {180, 187, 189, 255}, 255);
     ic = {42, 50, 53, 255}; iconAlpha = 255;
   }
-  (void)r;
   icon(id, cx, cy, iconSz, ic, iconAlpha);
 }
 static Tween qT = mkTween(.2f, .8f, .2f, 1), lT = mkTween(.22f, .8f, .24f, 1), lyT = mkTween(.2f, .8f, .2f, 1);
@@ -1269,7 +1277,7 @@ static void lyAsk(const std::string& id, const std::string& artist, const std::s
   });
 }
 struct LyRow { int kind; int i; std::vector<std::string> wrap; float y, h; double s, e; };   // kind 0 line, 1 dots, 2 hidden; i = line index, -1 intro
-struct LyView { std::string id; std::vector<LyRow> rows; float total = 0, scroll = 0; std::vector<float> on, past; };
+struct LyView { std::string id; std::vector<LyRow> rows; float total = 0, scroll = 0; std::vector<float> on, past; std::vector<std::array<float, 3>> dl; };
 static LyView lyv;
 static const int LY_X = 817, LY_Y = 223, LY_W = 1045, LY_H = 656, LY_LH = 48;
 static void lyBuild(const Song& s, const Lyr& L) {
@@ -1283,7 +1291,7 @@ static void lyBuild(const Song& s, const Lyr& L) {
     else if (L.synced && empty) add({2, (int)i, {}, 0, 0, 0, 0});
     else { auto w = wrapText(f, L.lines[i].text, LY_W - 60, 6); if (w.empty()) w.push_back(""); float h = (float)w.size() * LY_LH + 17; add({0, (int)i, w, 0, h, 0, 0}); }
   }
-  lyv.total = y + LY_H * 0.4f; lyv.on.assign(lyv.rows.size(), 0.f); lyv.past.assign(lyv.rows.size(), 0.f);
+  lyv.total = y + LY_H * 0.4f; lyv.on.assign(lyv.rows.size(), 0.f); lyv.past.assign(lyv.rows.size(), 0.f); lyv.dl.assign(lyv.rows.size(), {0.f, 0.f, 0.f});
 }
 static void drawTextScaled(Font* f, const std::string& s, int x, int base, SDL_Color c, int alpha, float sc, float pivotY) {
   Tex t = text(f, s, c, 0); if (!t.t) return;
@@ -1331,9 +1339,16 @@ static void drawLyrics(float dt, float alpha) {
       }
     } else {
       double p = r.e > r.s ? (t - r.s) / (r.e - r.s) : 1; float rowA = (0.35f + 0.65f * o) * mask * alpha;
+      // like the original: a dot switches on when its third of the gap starts (opacity and size ease in over half a second), and the last lit dot breathes while the gap runs
+      double now = SDL_GetTicks() / 1000.0;
       for (int d = 0; d < 3; d++) {
-        float lit = (float)std::min(1.0, std::max(0.0, (p - d / 3.0) / 0.08 + 0.0)); if (p < 0) lit = 0;
-        float da = 0.28f + 0.72f * lit, ds = 0.8f + 0.2f * lit; int sz = (int)(28 * ds);
+        float want = (p >= d / 3.0 - 1e-6 && p >= 0) ? 1.f : 0.f; float& lit = lyv.dl[ri][d];
+        lit += (want > lit ? 1 : -1) * std::min(fabsf(want - lit), dt * 2.f);   // 0.5 s linear, as in the original
+        if (fabsf(want - lit) < 0.01f) lit = want;
+        float eo = lit * lit * (3 - 2 * lit);
+        float da = 0.28f + 0.72f * lit, ds = 0.8f + 0.2f * eo;
+        if (d == 2 && lit > 0.99f && p >= 0 && p < 1) ds *= 1.f + 0.18f * (0.5f - 0.5f * cosf((float)(now * 6.2831853 / 1.6)));
+        int sz = (int)(28 * ds);
         rr(LY_X + 14 + d * 47 - sz / 2, (int)yc - sz / 2, sz, sz, sz / 2, white, (int)(255 * da * rowA));
       }
     }
@@ -1354,7 +1369,7 @@ static void drawNow(float dt) {
     icon(icons::ChevDown, 56, 56, 34, white);
     addHit(16, 16, 80, 80, [] { npRow = -1; }); }
   if (!s) { drawText(F(36, 1), "Nothing is playing", W / 2, H / 2, white, 0, 1, 200); return; }
-  if (s->radio) { if (npRow == 1) { if (npCol < 1) npCol = 1; if (npCol > 3) npCol = 3; } if (npRow == 2 && npCol2 < 2) npCol2 = 2; }   // a station has no shuffle, repeat, heart or lyrics: the focus skips them
+  if (s->radio) { if (npRow == 2) npRow = 1; if (npRow == 1 && npCol > 3) npCol = 3; }   // a station has no shuffle, repeat, heart or lyrics: the focus skips them
   auto mx = [&](float a, float b) { return a + (b - a) * l; };
   float sh = q * 238.5f;   // Up next unfolds in the middle of the column: the title moves up, the controls move down
   float metaX = mx(998, 817), tY = mx(396 - sh, 121), aY = mx(442 - sh, 167), alY = mx(479 - sh, 204), metaW = mx(760, 1045);
@@ -1387,7 +1402,7 @@ static void drawNow(float dt) {
   }
   SDL_Color dim{255, 255, 255, 255};
   struct B { icons::Id id; float nx; int box, sz; bool key, on; int a; };
-  B bs[5] = {{icons::Shuffle, 1028, 50, 33, true, player.shuffle, 166}, {icons::Prev, 1174, 97, 69, false, false, 255},
+  B bs[5] = {{s->radio ? icons::List : icons::Shuffle, 1028, 50, 33, true, s->radio ? npMode == 1 : player.shuffle, s->radio ? 255 : 166}, {icons::Prev, 1174, 97, 69, false, false, 255},
              {player.paused || !player.playing ? icons::Play : icons::Pause, 1347, 113, 84, false, false, 255},
              {icons::Next, 1521, 97, 69, false, false, 255}, {player.repeat == 2 ? icons::Repeat1 : icons::Repeat, 1669, 50, 33, true, player.repeat != 0, 166}};
   icons::Id ids[3] = {s->starred ? icons::HeartFill : icons::Heart, icons::Quote, icons::List};
@@ -1420,14 +1435,15 @@ static void drawNow(float dt) {
     if (curShow) drop(cur, e1, 56);
   }
   for (int i = 0; i < 5; i++) {
-    int x = cxs[i]; if (s->radio && (i == 0 || i == 4)) continue;
-    npButton("c" + std::to_string(i), bs[i].id, x, (int)ctlY, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, bs[i].key, bs[i].on, dim, bs[i].a);
+    int x = cxs[i]; if (s->radio && i == 4) continue;
+    if (s->radio && i == 0) npButton("r2", bs[i].id, x, (int)ctlY, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, true, bs[i].on, dim, 255, true);
+    else npButton("c" + std::to_string(i), bs[i].id, x, (int)ctlY, bs[i].box, bs[i].sz, npRow == 1 && npCol == i, bs[i].key, bs[i].on, dim, bs[i].a);
     int ii = i; addHit(x - 48, (int)ctlY - 48, 96, 96, [ii] { npRow = 1; npCol = ii; });
   }
   for (int i = 0; i < 3; i++) {
-    int x = axs[i]; if (s->radio && i < 2) continue;
+    int x = axs[i]; if (s->radio) continue;
     bool on = (i == 1 && npMode == 2) || (i == 2 && npMode == 1);
-    npButton("r" + std::to_string(i), ids[i], x, (int)actY, 50, 33, npRow == 2 && npCol2 == i, i > 0, on, (i == 0 && s->starred) ? SDL_Color{255, 90, 110, 255} : white, 255);
+    npButton("r" + std::to_string(i), ids[i], x, (int)actY, 50, 33, npRow == 2 && npCol2 == i, i > 0, on, (i == 0 && s->starred) ? SDL_Color{255, 90, 110, 255} : white, 255, true);
     int ii = i; addHit(x - 36, (int)actY - 36, 72, 72, [ii] { npRow = 2; npCol2 = ii; });
   }
   if (player.loading) drawText(F(24, 0), "Loading\xE2\x80\xA6", (int)metaX, 790, white, 0, 0, 180);
@@ -1679,7 +1695,7 @@ static void nowCmd(Cmd c) {
   int N = (int)player.queue.size();
   switch (c) {
     case Cmd::Back:
-      if (npMode == 1) { setMode(0); npRow = 2; npCol2 = 2; } else npOpen = false;
+      if (npMode == 1) { setMode(0); if (s && s->radio) { npRow = 1; npCol = 0; } else { npRow = 2; npCol2 = 2; } } else if (npMode == 2) { setMode(0); npRow = 2; npCol2 = 1; } else npOpen = false;
       break;
     case Cmd::Up: case Cmd::Down: {
       if (!s) { npOpen = false; break; }
@@ -1720,7 +1736,7 @@ static void nowCmd(Cmd c) {
       else if (npRow == 5) { player.clearQueue(); npQ = 0; qTarget = 0; npRow = N > 1 ? 6 : 5; }
       else if (npRow == 6) { if (npQ >= 0 && npQ < N) player.start(npQ); }
       else if (npRow == 1) {
-        if (npCol == 0) { player.setShuffle(!player.shuffle); }
+        if (npCol == 0) { if (s && s->radio) setMode(npMode == 1 ? 0 : 1); else player.setShuffle(!player.shuffle); }
         else if (npCol == 1) player.prev(); else if (npCol == 2) player.toggle(); else if (npCol == 3) player.next();
         else player.repeat = (player.repeat + 1) % 3;
       } else if (npRow == 2 && s) {
