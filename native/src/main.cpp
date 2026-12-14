@@ -381,8 +381,8 @@ static void askCover(const std::string& id, int size, bool circle) {
     std::string body; CoverData cd;
     if (id.rfind("radio:", 0) == 0) {   // a station has no art: a colored tile (and a soft backdrop), like the original
       int h = radioHue(id.substr(6)); SDL_Color c1 = hslC((float)h, .68f, .52f), c2 = hslC((float)((h + 35) % 360), .70f, .36f);
-      SDL_Surface* sf = SDL_CreateRGBSurfaceWithFormat(0, size, size, 32, SDL_PIXELFORMAT_ARGB8888);
-      for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) { float t = (x + y) / (2.f * size);
+      const int gs = std::min(size, 256); SDL_Surface* sf = SDL_CreateRGBSurfaceWithFormat(0, gs, gs, 32, SDL_PIXELFORMAT_ARGB8888);
+      for (int y = 0; y < gs; y++) for (int x = 0; x < gs; x++) { float t = (x + y) / (2.f * gs);
         ((Uint32*)((Uint8*)sf->pixels + y * sf->pitch))[x] = 0xff000000u | ((int)(c1.r + (c2.r - c1.r) * t) << 16) | ((int)(c1.g + (c2.g - c1.g) * t) << 8) | (int)(c1.b + (c2.b - c1.b) * t); }
       if (size >= 500) {
         SDL_Surface* tn = SDL_CreateRGBSurfaceWithFormat(0, 64, 36, 32, SDL_PIXELFORMAT_ARGB8888); SDL_Color base = hslC((float)((h + 30) % 360), .6f, .30f);
@@ -392,7 +392,7 @@ static void askCover(const std::string& id, int size, bool circle) {
           ((Uint32*)((Uint8*)tn->pixels + y * tn->pitch))[x] = 0xff000000u | ((int)r << 16) | ((int)g << 8) | (int)b; }
         cd.tiny = tn;
       }
-      roundCorners(sf, circle ? size / 2.0f : size * 0.06f); cd.sf = sf;
+      roundCorners(sf, circle ? gs / 2.0f : gs * 0.06f); cd.sf = sf;
       std::lock_guard<std::mutex> l(coverMu); coverReady[k] = cd; return;
     }
     if (httpGet(apiUrl("getCoverArt", "id=" + urlEnc(id) + "&size=" + std::to_string(size)), body)) {      SDL_Surface* raw = IMG_Load_RW(SDL_RWFromConstMem(body.data(), (int)body.size()), 1);
@@ -438,7 +438,7 @@ static Tex* coverGet(const std::string& id, int size = 360, bool circle = false)
 }
 static void drawCover(const std::string& id, int x, int y, int w, int h, int size = 360, bool circle = false, int r = 14) {
   Tex* t = coverGet(id, size, circle);
-  if (t && t->t) { SDL_Rect d{x, y, w, h}; SDL_RenderCopy(R, t->t, nullptr, &d); if (id.rfind("radio:", 0) == 0) icon(icons::Radio, x + w / 2, y + h / 2, (int)(w * 0.42f), {255, 255, 255, 255}); }
+  if (t && t->t) { SDL_Rect d{x, y, w, h}; SDL_RenderCopy(R, t->t, nullptr, &d); if (id.rfind("radio:", 0) == 0) { int is = (int)(w * 0.42f); SDL_Texture* it = icons::get(R, icons::Radio, 128); SDL_SetTextureColorMod(it, 255, 255, 255); SDL_SetTextureAlphaMod(it, 255); SDL_Rect idr{x + w / 2 - is / 2, y + h / 2 - is / 2, is, is}; SDL_RenderCopy(R, it, nullptr, &idr); } }
   else if (circle) rr(x, y, w, h, w / 2, {0, 0, 0, 255}, 22);
   else rr(x, y, w, h, r, {0, 0, 0, 255}, 22);
 }
@@ -1045,7 +1045,7 @@ static void drawPage(Page& p, float dt, size_t pi) {
     if (fa > 0.01f) { shadowCss(bx2 - gx, by2 - gy, pw2 + 2 * gx, ph2 + 2 * gy, pw2, ph2, 10, 28, (int)(77 * fa)); rr(bx2 - gx, by2 - gy, pw2 + 2 * gx, ph2 + 2 * gy, 14, {255, 255, 255, 255}, (int)(255 * fa)); }
     SDL_Color tc = fa > 0.5f ? SDL_Color{17, 17, 17, 255} : TH.fg2;
     drawText(F(34, 2), p.card.sub, x, base, tc, 940);
-    if (link) { icon(icons::ChevRight, x + tw + 14 + 13, base - 10, 26, tc, (int)(178 + 0 * fa)); addHit(bx2, by2, pw2, ph2, [pi] { if (pi < pages.size() && !pages[pi].artistId.empty()) { pages[pi].focus = -1; inNav = false; } }); }
+    if (link) { icon(icons::ChevRight, x + tw + 4 + 13, base - 10, 26, tc, (int)(178 + 0 * fa)); addHit(bx2, by2, pw2, ph2, [pi] { if (pi < pages.size() && !pages[pi].artistId.empty()) { pages[pi].focus = -1; inNav = false; } }); }
   } else base += 20;
   int metaY = base + 48;
   if (p.kind == 'p') { drawText(F(30, 1), std::to_string(p.songs.size()) + " songs", x, metaY, TH.fg2); metaY += 40; }
@@ -1455,8 +1455,8 @@ static std::string lastKey;
 static Cmd cmdOf(const SDL_Keysym& k) {
   lastKey = std::string(SDL_GetKeyName(k.sym)) + " (" + std::to_string((int)k.sym) + ")";
   if (k.scancode == SDL_SCANCODE_AC_BACK || (int)k.scancode == 482) return Cmd::Back;
-  { int sc = (int)k.scancode; if (sc == 398 || sc == 403 || sc == 424 || k.sym == 403) return Cmd::Red; if (sc == 399 || sc == 404 || sc == 425 || k.sym == 404) return Cmd::PlayPause;
-    if (sc == 400 || sc == 405 || sc == 426 || k.sym == 405) return Cmd::Prev; if (sc == 401 || sc == 406 || sc == 427 || k.sym == 406) return Cmd::Next; }
+  { int sc = (int)k.scancode; if (sc == 486 || sc == 398 || sc == 403 || sc == 424) return Cmd::Red; if (sc == 487 || sc == 399 || sc == 404 || sc == 425) return Cmd::PlayPause;
+    if (sc == 488 || sc == 400 || sc == 405 || sc == 426) return Cmd::Prev; if (sc == 489 || sc == 401 || sc == 406 || sc == 427) return Cmd::Next; }
   switch (k.sym) {
     case SDLK_LEFT: return Cmd::Left; case SDLK_RIGHT: return Cmd::Right; case SDLK_UP: return Cmd::Up; case SDLK_DOWN: return Cmd::Down;
     case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SELECT: return Cmd::Ok;
@@ -2124,8 +2124,11 @@ static void ringC(int cx, int cy, int r, int sw, SDL_Color fill, SDL_Color strok
   rr(cx - r + sw / 2, cy - r + sw / 2, 2 * r - sw, 2 * r - sw, std::max(1, r - sw / 2), fill, a);
 }
 static void tri(float x1, float y1, float x2, float y2, float x3, float y3, SDL_Color c, int a) {
-  SDL_Vertex v[3] = {{{x1, y1}, {c.r, c.g, c.b, (Uint8)a}, {0, 0}}, {{x2, y2}, {c.r, c.g, c.b, (Uint8)a}, {0, 0}}, {{x3, y3}, {c.r, c.g, c.b, (Uint8)a}, {0, 0}}};
-  SDL_RenderGeometry(R, nullptr, v, 3, nullptr, 0);
+  int ya = (int)std::min(y1, std::min(y2, y3)), yb = (int)std::max(y1, std::max(y2, y3));
+  float px[3] = {x1, x2, x3}, py[3] = {y1, y2, y3};
+  for (int y = ya; y <= yb; y++) { float fy = y + 0.5f, lo = 1e9f, hi = -1e9f;
+    for (int k = 0; k < 3; k++) { int n = (k + 1) % 3; float ay = py[k], by = py[n]; if ((fy < std::min(ay, by)) || (fy > std::max(ay, by)) || ay == by) continue; float xx = px[k] + (fy - ay) / (by - ay) * (px[n] - px[k]); lo = std::min(lo, xx); hi = std::max(hi, xx); }
+    if (hi >= lo) fillA((int)lo, y, std::max(1, (int)(hi - lo + 1)), 1, c, a); }
 }
 static void drawSettings(float dt) {
   (void)dt;
@@ -2248,10 +2251,11 @@ static void drawKeys(float dt) {
   struct Cb { SDL_Color c; const char* d; } cb[4] = {{cols[0], "Open or close Now Playing"}, {cols[1], "Play / pause"}, {cols[2], "Previous song"}, {cols[3], "Next song"}};
   for (auto& k : cb) { rr(gx, y + 3, 40, 40, 20, k.c, a); drawText(F(20, 0), k.d, gx + 40 + 16, y + 30, TH.fg, 0, 0, a); y += 46 + 7; }
   y += 4; h4("OTHER BUTTONS");
-  struct Pb { const char* l1; const char* l2; const char* d; } pb[4] = {{"Arrows", "OK", "Move the focus, choose"}, {"Back", "", "Go back, close a window"}, {"\xE2\x97\x80\xE2\x97\x80", "\xE2\x96\xB6\xE2\x96\xB6", "Previous / next song"}, {"\xE2\x97\x80", "\xE2\x96\xB6", "On the seek bar: back / forward"}};
+  struct Pb { const char* l1; const char* l2; const char* d; } pb[4] = {{"Arrows", "OK", "Move the focus, choose"}, {"Back", "", "Go back, close a window"}, {"<<", ">>", "Previous / next song"}, {"<", ">", "On the seek bar: back / forward"}};
   for (auto& k : pb) {
     int x = gx;
-    for (const char* l : {k.l1, k.l2}) { if (!*l) continue; int w = std::max(40, textW(F(18, 2), l) + 32 + 2); rr(x, y + 3, w, 40, 11, darkTheme ? SDL_Color{82, 82, 86, 255} : SDL_Color{205, 205, 210, 255}, a); rr(x + 1, y + 4, w - 2, 38, 10, key, a); drawText(F(18, 2), l, x + w / 2, y + 29, TH.fg, 0, 1, a); x += w + 5; }
+    for (const char* l : {k.l1, k.l2}) { if (!*l) continue; bool ar2 = l[0] == '<' || l[0] == '>'; int nn = (int)strlen(l); int w = ar2 ? 40 + 14 * (nn - 1) : std::max(40, textW(F(18, 2), l) + 32 + 2); rr(x, y + 3, w, 40, 11, darkTheme ? SDL_Color{82, 82, 86, 255} : SDL_Color{205, 205, 210, 255}, a); rr(x + 1, y + 4, w - 2, 38, 10, key, a);
+      if (ar2) { for (int q = 0; q < nn; q++) { float cx2 = x + w / 2.f + (q - (nn - 1) / 2.f) * 14; if (l[0] == '<') tri(cx2 - 6, y + 23, cx2 + 5, y + 14, cx2 + 5, y + 32, TH.fg, a); else tri(cx2 + 6, y + 23, cx2 - 5, y + 14, cx2 - 5, y + 32, TH.fg, a); } } else drawText(F(18, 2), l, x + w / 2, y + 29, TH.fg, 0, 1, a); x += w + 5; }
     drawText(F(20, 0), k.d, x + 11, y + 30, TH.fg, 0, 0, a); y += 46 + 7;
   }
   int ny = py + ph - 36 - 69 - 26;
