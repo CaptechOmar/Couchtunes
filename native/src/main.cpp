@@ -326,7 +326,7 @@ static void icon(icons::Id id, int cx, int cy, int size, SDL_Color c, int a = 25
 struct CoverData { SDL_Surface* sf = nullptr; SDL_Surface* tiny = nullptr; };
 static std::mutex coverMu;
 static std::map<std::string, CoverData> coverReady;
-static std::set<std::string> coverAsked;
+static std::set<std::string> coverAsked; static std::atomic<int> coversPending{0}; static bool perfShow = false;
 static std::map<std::string, Tex> coverTex;
 
 // Average the cover down to 64x36 and blur it a few times; stretched with linear filtering it makes a smooth background.
@@ -391,7 +391,7 @@ static void askCover(const std::string& id, int size, bool circle) {
   if (id.empty()) return;
   std::string k = coverKey(id, size, circle);
   if (coverAsked.count(k)) return;
-  coverAsked.insert(k);
+  coverAsked.insert(k); coversPending++;
   pool.push([=] {
     std::string body; CoverData cd;
     if (id.rfind("radio:", 0) == 0) {   // a station has no art: a colored tile (and a soft backdrop), like the original
@@ -408,7 +408,7 @@ static void askCover(const std::string& id, int size, bool circle) {
         cd.tiny = tn;
       }
       roundCorners(sf, circle ? gs / 2.0f : gs * coverRadius(size)); cd.sf = sf;
-      std::lock_guard<std::mutex> l(coverMu); coverReady[k] = cd; return;
+      std::lock_guard<std::mutex> l(coverMu); coverReady[k] = cd; coversPending--; return;
     }
     std::string cpath = coverCachePath(id, size);
     bool fromDisk = !cpath.empty() && readFile(cpath, body) && body.size() > 100;
@@ -426,7 +426,7 @@ static void askCover(const std::string& id, int size, bool circle) {
       }
     }
     std::lock_guard<std::mutex> l(coverMu);
-    coverReady[k] = cd;
+    coverReady[k] = cd; coversPending--;
   });
 }
 static void pumpCovers() {
@@ -1227,10 +1227,10 @@ static int npRow = 1, npCol = 2;
 // soft = like / lyrics / Up next: a 7% white key at rest; switched on it is the light key at 30% and becomes solid (dark icon) when focused
 static void npButton(const std::string& key, icons::Id id, int cx, int cy, int box, int iconSz, bool focused, bool key_, bool on, SDL_Color ic, int iconAlpha, bool soft = false) {
   float fa = anim("npk" + key, focused);
-  if (soft) {   // icon at 70% when off; switched on: a light key at 70%, 90% when focused
+  if (soft) {   // icon at 40%; on: a light key at 40%, 60% when focused; focused but off: dark icon on the 40% highlight (drawn by the water drop)
     float onA = anim("npon" + key, on);
-    if (onA > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, 10, {180, 187, 189, 255}, (int)(255 * (0.70f + 0.20f * fa) * onA));
-    if (onA > 0.5f) { ic = {42, 50, 53, 255}; iconAlpha = 255; } else iconAlpha = iconAlpha * 70 / 100;
+    if (onA > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, 10, {180, 187, 189, 255}, (int)(255 * (0.40f + 0.20f * fa) * onA));
+    if (onA > 0.5f || fa > 0.5f) { ic = {42, 50, 53, 255}; iconAlpha = 255; } else iconAlpha = iconAlpha * 40 / 100;
     icon(id, cx, cy, iconSz, ic, iconAlpha); return;
   }
   if (key_ && on) {
@@ -1450,13 +1450,14 @@ static void drawNow(float dt) {
     if (npRow == 1 && npCol >= 0 && npCol < 5) { have = true; tx = (float)cxs[npCol]; ty = ctlY; tw_ = th_ = (float)bs[npCol].box; keyOn = bs[npCol].key && bs[npCol].on; }
     else if (npRow == 2 && npCol2 >= 0 && npCol2 < 3) { have = true; tx = (float)axs[npCol2]; ty = actY; tw_ = th_ = 50; keyOn = npCol2 > 0 && ((npCol2 == 1 && npMode == 2) || (npCol2 == 2 && npMode == 1)); }
     // water-drop: the highlight on the button we left shrinks away while a new one swells on the button we land on
-    static float cur[4] = {0, 0, 0, 0}, prv[4] = {0, 0, 0, 0}; static int curId = -2; static bool curShow = false, prvShow = false; static float prog = 1;
+    static float cur[4] = {0, 0, 0, 0}, prv[4] = {0, 0, 0, 0}; static int curId = -2; static bool curShow = false, prvShow = false; static int curAl = 56, prvAl = 56; static float prog = 1;
     int id = have ? npRow * 10 + (npRow == 1 ? npCol : npCol2) : -1;
     bool show = have && !keyOn;
     if (id != curId) {
       for (int i = 0; i < 4; i++) prv[i] = cur[i];
-      prvShow = curShow; curId = id; prog = 0;
+      prvShow = curShow; prvAl = curAl; curId = id; prog = 0;
     }
+    curAl = (npRow == 2 || (s->radio && npRow == 1 && npCol == 0)) ? 102 : 56;   // like, lyrics and Up next: a 40% highlight
     if (have) { cur[0] = tx; cur[1] = ty; cur[2] = tw_; cur[3] = th_; }
     curShow = show;
     prog = std::min(1.f, prog + std::min(dt, 0.05f) / 0.30f);
@@ -1465,8 +1466,8 @@ static void drawNow(float dt) {
       float w = r[2] * sc, h = r[3] * sc; if (w < 2 || al <= 0) return;
       rr((int)(r[0] - w / 2), (int)(r[1] - h / 2), (int)w, (int)h, (int)(0.2f * std::min(w, h)), white, al);
     };
-    if (prvShow && prog < 1.f) drop(prv, e0 * e0 * (3 - 2 * e0) , 56);
-    if (curShow) drop(cur, e1, 56);
+    if (prvShow && prog < 1.f) drop(prv, e0 * e0 * (3 - 2 * e0), prvAl);
+    if (curShow) drop(cur, e1, curAl);
   }
   for (int i = 0; i < 5; i++) {
     int x = cxs[i]; if (s->radio && i == 4) continue;
@@ -2162,7 +2163,7 @@ static void drawSearch(float dt) {
 
 
 static void setupViews();
-static void modalBtn(int x, int y, int w, int h, const std::string& label, bool foc, const std::string& key, float e);
+static void modalBtn(int x, int y, int w, int h, const std::string& label, bool foc, const std::string& key, float e, float sc = 1.f);
 // ---------------------------------------------------------------- settings
 static void applyTheme(bool dark) { darkTheme = dark; setTheme(dark); makeBackground(); stateSave(); }
 struct Chip { std::string label, sub; int val; };
@@ -2264,13 +2265,13 @@ static void drawSettings(float dt) {
 }
 
 // the original's quit/settings button: soft grey, and the focused one lifts to white (1.1rem text, .95rem x 1rem padding, .55rem radius)
-static void modalBtn(int x, int y, int w, int h, const std::string& label, bool foc, const std::string& key, float e) {
+static void modalBtn(int x, int y, int w, int h, const std::string& label, bool foc, const std::string& key, float e, float sc) {
   float fa = anim(key, foc);
   int gx = (int)(w * 0.035f * fa), gy = (int)(h * 0.035f * fa);
-  rr(x, y, w, h, 11, TH.btn, (int)((darkTheme ? 70 : 60) * (1 - fa) * e));
-  if (fa > 0.01f) { shadowCss(x - gx, y - gy, w + 2 * gx, h + 2 * gy, (int)(w * 1.07f), (int)(h * 1.07f), 10, 28, (int)(89 * fa * e)); rr(x - gx, y - gy, w + 2 * gx, h + 2 * gy, 11, {255, 255, 255, 255}, (int)(255 * fa * e)); }
+  rr(x, y, w, h, (int)(11 * sc), TH.btn, (int)((darkTheme ? 70 : 60) * (1 - fa) * e));
+  if (fa > 0.01f) { shadowCss(x - gx, y - gy, w + 2 * gx, h + 2 * gy, (int)(w * 1.07f), (int)(h * 1.07f), 10, 28, (int)(89 * fa * e)); rr(x - gx, y - gy, w + 2 * gx, h + 2 * gy, (int)(11 * sc), {255, 255, 255, 255}, (int)(255 * fa * e)); }
   SDL_Color tc = fa > 0.5f ? SDL_Color{17, 17, 17, 255} : TH.fg;
-  drawText(F(22, 2), label, x + w / 2, y + h / 2 + 8, tc, 0, 1, (int)(255 * e));
+  drawText(F((int)(22 * sc), 2), label, x + w / 2, y + h / 2 + (int)(8 * sc), tc, 0, 1, (int)(255 * e));
 }
 
 // ---------------------------------------------------------------- quit prompt
@@ -2286,21 +2287,23 @@ static void drawQuit(float dt) {
   (void)dt; float e = anim("quitopen", quitOpen); if (e < 0.01f && !quitOpen) return;
   if (quitOpen) hits.clear();
   fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(128 * e));
-  auto lines = wrapText(F(21, 0), "Do you want to close the app, or go back to your music?", 520, 3);
-  int pw = 600, ph = 40 + 42 + 18 + (int)lines.size() * 29 + 24 + 69 + 32, px = (W - pw) / 2, py = (H - ph) / 2 + (int)((1 - e) * 30);
+  const float S = 1.15f;   // 15% larger than the original's proportions
+  auto sz = [&](int v) { return (int)(v * S + 0.5f); };
+  auto lines = wrapText(F(sz(21), 0), "Do you want to close the app, or go back to your music?", sz(520), 3);
+  int pad = sz(40), pw = sz(600), ph = pad + sz(42) + sz(18) + (int)lines.size() * sz(29) + sz(24) + sz(69) + sz(32), px = (W - pw) / 2, py = (H - ph) / 2 + (int)((1 - e) * 30);
   shadowCss(px, py, pw, ph, pw, ph, 24, 64, (int)(115 * e));
-  rr(px, py, pw, ph, 18, darkTheme ? SDL_Color{28, 28, 30, 255} : SDL_Color{255, 255, 255, 255}, (int)(255 * e));
+  rr(px, py, pw, ph, sz(18), darkTheme ? SDL_Color{28, 28, 30, 255} : SDL_Color{255, 255, 255, 255}, (int)(255 * e));
   addHit(px, py, pw, ph, [] {});
-  drawText(F(30, 2), "Quit Couchtunes?", px + 40, py + 40 + 31, TH.fg, 0, 0, (int)(255 * e));
-  for (size_t i = 0; i < lines.size(); i++) drawText(F(21, 0), lines[i], px + 40, py + 40 + 42 + 18 + 21 + (int)i * 29, TH.fg2, 0, 0, (int)(255 * e));
-  int gap = 26, bw = (pw - 80 - gap) / 2, bh = 69, by = py + ph - 32 - bh;
+  drawText(F(sz(30), 2), "Quit Couchtunes?", px + pad, py + pad + sz(31), TH.fg, 0, 0, (int)(255 * e));
+  for (size_t i = 0; i < lines.size(); i++) drawText(F(sz(21), 0), lines[i], px + pad, py + pad + sz(42) + sz(18) + sz(21) + (int)i * sz(29), TH.fg2, 0, 0, (int)(255 * e));
+  int gap = sz(26), bw = (pw - 2 * pad - gap) / 2, bh = sz(69), by = py + ph - sz(32) - bh;
   const char* bl[2] = {"Cancel", "Quit"};
-  for (int i = 0; i < 2; i++) { modalBtn(px + 40 + i * (bw + gap), by, bw, bh, bl[i], quitOpen && quitSel == i, "quitb" + std::to_string(i), e); int ii = i; addHit(px + 40 + i * (bw + gap), by, bw, bh, [ii] { quitSel = ii; }); }
+  for (int i = 0; i < 2; i++) { modalBtn(px + pad + i * (bw + gap), by, bw, bh, bl[i], quitOpen && quitSel == i, "quitb" + std::to_string(i), e, S); int ii = i; addHit(px + pad + i * (bw + gap), by, bw, bh, [ii] { quitSel = ii; }); }
 }
 
 // ---------------------------------------------------------------- shortcuts (TV remote): the Magic Remote picture and what each button does
 static std::string lastKeyDbg;
-static void keysCmd(Cmd c) { if (c == Cmd::Back || c == Cmd::Ok) keysOpen = false; }
+static void keysCmd(Cmd c) { if (c == Cmd::Back || c == Cmd::Ok) keysOpen = false; else if (c == Cmd::Up) { perfShow = !perfShow; toast = perfShow ? "Performance overlay on" : "Performance overlay off"; toastUntil = SDL_GetTicks() + 1800; } }
 static void drawKeys(float dt) {
   (void)dt; float e = anim("keysopen", keysOpen); if (e < 0.01f && !keysOpen) return;
   if (keysOpen) hits.clear();
@@ -2342,7 +2345,7 @@ static void drawKeys(float dt) {
     drawText(F(20, 0), k.d, x + 11, y + 30, TH.fg, 0, 0, a); y += 46 + 7;
   }
   int ny = py + ph - 36 - 69 - 26;
-  drawText(F(18, 0), "The colored buttons work on every page. If a button does nothing, check what the TV reports for it: " + (lastKeyDbg.empty() ? std::string("press it now") : lastKeyDbg), px + 44, ny - 6, TH.fg2, pw - 88, 0, a);
+  drawText(F(18, 0), "The colored buttons work on every page. Press Up here to show or hide a performance readout. If a button does nothing, check what the TV reports for it: " + (lastKeyDbg.empty() ? std::string("press it now") : lastKeyDbg), px + 44, ny - 6, TH.fg2, pw - 88, 0, a);
   modalBtn(px + 44, py + ph - 36 - 69, pw - 88, 69, "Done", keysOpen, "keysdone", e);
   addHit(px + 44, py + ph - 36 - 69, pw - 88, 69, [] {});
 }
@@ -2597,6 +2600,8 @@ int main(int argc, char** argv) {
       int tw = textW(F(26, 1), toast) + 60; rr((W - tw) / 2, 940, tw, 64, 32, {30, 30, 32, 255}, 230); drawText(F(26, 1), toast, W / 2, 981, {255, 255, 255, 255}, 0, 1);
     }
     if (!audioOk || !(mixFlags & MIX_INIT_MP3)) drawText(F(20, 0), std::string(audioOk ? "" : "audio device failed. ") + ((mixFlags & MIX_INIT_MP3) ? "" : "mp3 decoder missing"), 20, H - 16, {250, 36, 60, 255});
+    if (perfShow) { static float worst = 0, avg = 0; static Uint32 wT = 0; float ft = dt * 1000.f; avg += (ft - avg) * 0.05f; if (ft > worst || SDL_GetTicks() - wT > 2000) { worst = ft; wT = SDL_GetTicks(); }
+      char pb[120]; snprintf(pb, sizeof pb, "%d fps   %.0f ms avg   %.0f ms worst   covers loading %d", fps, avg, worst, coversPending.load()); int tw = textW(F(20, 1), pb) + 28; rr(W - tw - 20, 16, tw, 40, 12, {0, 0, 0, 255}, 170); drawText(F(20, 1), pb, W - tw - 6, 43, {255, 255, 255, 255}); }
     if (getenv("COUCHTUNES_DEBUG")) drawText(F(18, 0), std::to_string(fps) + " fps  " + lastKey, W - 20, H - 14, TH.fg2, 0, 2);
     SDL_RenderPresent(R);
     frameNo++;
