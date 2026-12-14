@@ -2557,6 +2557,7 @@ int main(int argc, char** argv) {
     gdt = dt; pumpMain(); pumpCovers(); player.update();
     if (const Song* cs = player.cur()) { static std::string lastCur; if (lastCur != cs->id) { lastCur = cs->id; askCover(cs->cover, 641, false); } }   // the player cover is ready before it is opened
     if (signedIn && !loginOpen && frameNo > 40) prewarm();
+    if (signedIn && !loginOpen && frameNo % 12 == 0) for (auto& row : rows) { int n = std::min<int>(9, (int)row.feed->items.size()); for (int i = 0; i < n; i++) askCover(row.feed->items[i].cover, 360, row.feed->items[i].kind == 'r'); }   // the first cards of every Listen now row load before they are scrolled to
 
     hits.clear();
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
