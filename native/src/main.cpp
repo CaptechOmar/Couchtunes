@@ -1440,6 +1440,8 @@ static void drawNow(float dt) {
   float now = nowSec(), q = qT.get(now), l = lT.get(now), lya = lyT.get(now);
   fillA(0, 0, W, H, {40, 40, 44, 255});
   Tex* c = s ? coverGet(s->cover, 641) : nullptr;
+  static std::string lastBackId;   // while the new song's cover is still loading, keep the previous backdrop instead of black
+  if (c && c->blur) lastBackId = s->cover; else if (!lastBackId.empty()) { Tex* o = coverGet(lastBackId, 641); if (o && o->blur) c = o; }
   if (c && c->hasAcc) { npAcc = c->acc; npInk = c->ink; } else { npAcc = {235, 240, 242, 255}; npInk = {30, 38, 42, 255}; }
   if (c && c->blur) { SDL_Rect d{0, 0, W, H}; SDL_RenderCopy(R, c->blur, nullptr, &d); }
   fillA(0, 0, W, H, {0, 0, 0, 255}, 70);
@@ -2598,6 +2600,10 @@ int main(int argc, char** argv) {
     fpsN++; if (now - fpsT >= 1000) { fps = fpsN; fpsN = 0; fpsT = now; }
     gdt = dt; textBudget = 3; pumpMain(); pumpCovers(); player.update();
     if (const Song* cs = player.cur()) { static std::string lastCur; if (lastCur != cs->id) { lastCur = cs->id; askCover(cs->cover, 641, false); } }   // the player cover is ready before it is opened
+    { static std::string lastPre; const Song* cs = player.cur();   // neighbours too: their cover and lyrics are ready before skipping
+      if (cs && !cs->radio && lastPre != cs->id) { lastPre = cs->id;
+        for (int d = -1; d <= 1; d++) { int j = player.idx + d; if (j < 0 || j >= (int)player.queue.size()) continue; const Song& n = player.queue[j];
+          if (n.radio) continue; if (d) askCover(n.cover, 641, false); lyAsk(n.id, n.artist, n.title); } } }
     bool idleNow = signedIn && !loginOpen && frameNo > 60 && coversPending.load() == 0;   // extra preparation only once the covers on screen have arrived
     if (idleNow) prewarm();
     if (idleNow && frameNo % 2 == 0) {   // render the card texts of every row ahead of time (shaping Arabic and Latin text is slow on the TV), a few per frame

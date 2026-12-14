@@ -8,7 +8,7 @@
   "appDescription": "Native preview of Couchtunes, an Apple Music-style Navidrome player",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
-  "iconColor": "#121214",
+  "iconColor": "#e4374b",
   "splashBackground": "splash.png",
   "requiredMemory": 200
 }
