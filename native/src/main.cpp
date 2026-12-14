@@ -190,17 +190,22 @@ static Font* F(int px, int weight = 0) {
 struct Tex { SDL_Texture* t = nullptr; SDL_Texture* blur = nullptr; int w = 0, h = 0; int used = 0; };
 
 static std::map<std::string, Tex> textCache;
+static int textBudget = 3; static bool textDefer = false;   // new strings drawn per frame: a screen full of fresh text appears over a few frames instead of one long stall
 static Tex text(Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
   if (s.empty() || !f) return {};
   std::string k = std::to_string((uintptr_t)f) + "|" + std::to_string(maxW) + "|" + std::to_string(c.r) + "," + std::to_string(c.g) + "," + std::to_string(c.b) + "|" + s;
   auto it = textCache.find(k);
   if (it != textCache.end()) return it->second;
+  if (textDefer) { if (textBudget <= 0) return {}; textBudget--; }
   if (textCache.size() > 900) { for (auto& e : textCache) SDL_DestroyTexture(e.second.t); textCache.clear(); }
   std::string base = s, shown = s;
   SDL_Surface* sf = renderText(f, shown, c);
+  bool first = true;
   while (sf && maxW && sf->w > maxW && !base.empty()) {
+    int wasW = sf->w;
     SDL_FreeSurface(sf);
     size_t n = base.size() - 1;
+    if (first && base.size() > 8) { n = std::min(n, (size_t)((double)base.size() * maxW / wasW)); first = false; }   // jump close to the right length, then trim a letter at a time
     while (n > 0 && (base[n] & 0xC0) == 0x80) n--;
     base.resize(n);
     while (!base.empty() && base.back() == ' ') base.pop_back();
@@ -217,7 +222,7 @@ static Tex text(Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
 static int textW(Font* f, const std::string& s) { return text(f, s, {255, 255, 255, 255}).w; }
 // y is the text baseline; align: 0 left, 1 centre, 2 right
 static void drawText(Font* f, const std::string& s, int x, int base, SDL_Color c, int maxW = 0, int align = 0, int alpha = 255) {
-  Tex t = text(f, s, c, maxW);
+  textDefer = true; Tex t = text(f, s, c, maxW); textDefer = false;
   if (!t.t) return;
   int dx = align == 1 ? x - t.w / 2 : (align == 2 ? x - t.w : x);
   SDL_Rect d{dx, base - f->ascent - 1, t.w, t.h};
@@ -504,20 +509,21 @@ struct Player {
     }
     shuffle = on;
   }
-  void start(int i) {
+  void start(int i, bool forceMp3 = false) {
     if (i < 0 || i >= (int)queue.size()) { stopMusic(); idx = -1; loading = false; return; }
     stopMusic(); idx = i; loading = true; error.clear();
     int my = ++token; std::string id = queue[i].id;
     if (queue[i].radio) { loading = false; radioOn = true; radio.start(queue[i].stream, cfg.insecure); playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; return; }
-    pool.push([this, my, id] {
+    pool.push([this, my, id, i, forceMp3] {
       std::string body; long code = 0;
-      bool ok = httpGet(apiUrl("stream", "id=" + urlEnc(id) + (setQuality ? "&format=mp3&maxBitRate=" + std::to_string(setQuality) : std::string("&format=raw"))), body, &code);
-      postMain([this, my, ok, code, body = std::move(body)]() mutable {
+      bool ok = httpGet(apiUrl("stream", "id=" + urlEnc(id) + (setQuality || forceMp3 ? "&format=mp3&maxBitRate=" + std::to_string(setQuality ? setQuality : 320) : std::string("&format=raw"))), body, &code);
+      postMain([this, my, ok, code, i, forceMp3, body = std::move(body)]() mutable {
         if (my != token) return;
         loading = false;
         if (!ok) { error = "Could not load the song (" + std::to_string(code) + ")"; return; }
         data = std::move(body);
         mus = Mix_LoadMUS_RW(SDL_RWFromConstMem(data.data(), (int)data.size()), 0);
+        if (!mus && !forceMp3) { data.clear(); start(i, true); return; }   // a format this TV cannot decode (FLAC, for example): ask the server for an MP3 instead
         if (!mus) error = std::string("Cannot play this format: ") + Mix_GetError();
         else if (Mix_PlayMusic(mus, 1) != 0) error = std::string("Audio error: ") + Mix_GetError();
         else { playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; }
@@ -2554,7 +2560,7 @@ int main(int argc, char** argv) {
     }
     Uint32 now = SDL_GetTicks(); float dt = (now - last) / 1000.0f; last = now; if (dt > 0.1f) dt = 0.1f;
     fpsN++; if (now - fpsT >= 1000) { fps = fpsN; fpsN = 0; fpsT = now; }
-    gdt = dt; pumpMain(); pumpCovers(); player.update();
+    gdt = dt; textBudget = 3; pumpMain(); pumpCovers(); player.update();
     if (const Song* cs = player.cur()) { static std::string lastCur; if (lastCur != cs->id) { lastCur = cs->id; askCover(cs->cover, 641, false); } }   // the player cover is ready before it is opened
     bool idleNow = signedIn && !loginOpen && frameNo > 60 && coversPending.load() == 0;   // extra preparation only once the covers on screen have arrived
     if (idleNow) prewarm();
