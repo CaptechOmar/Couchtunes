@@ -29,10 +29,11 @@ jobs:
       - name: Download the release files
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          mkdir -p ipk flatpak-bundle
-          gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p '*.ipk' -D ipk
+          mkdir -p ipk native-ipk flatpak-bundle
+          gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p 'com.cadence.navidrome*.ipk' -D ipk
+          gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p 'tv.captechomar.couchtunes*.ipk' -D native-ipk || true
           gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p 'Couchtunes.flatpak' -D flatpak-bundle
-      - run: node scripts/gen-hbc-repo.mjs ipk/*.ipk "${{ github.repository_owner }}" "${{ github.event.repository.name }}" "${{ inputs.tag }}" site
+      - run: node scripts/gen-hbc-repo.mjs ipk/*.ipk "${{ github.repository_owner }}" "${{ github.event.repository.name }}" "${{ inputs.tag }}" site $(ls native-ipk/*.ipk 2>/dev/null)
       - name: Build the signed Flatpak repository
         env:
           GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}

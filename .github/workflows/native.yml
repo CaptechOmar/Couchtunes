@@ -2,7 +2,7 @@ name: Native app (webOS)
 # Experiment: builds the native Couchtunes proof of concept as a webOS package.
 on:
   push:
-    branches: [native]
+    branches: [native, main]
     paths: ['native/**', '.github/workflows/native.yml']
   workflow_dispatch:
 permissions:

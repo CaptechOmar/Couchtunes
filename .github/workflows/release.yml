@@ -84,19 +84,53 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [webos, linux, windows, flatpak]
+    needs: [webos, linux, windows, flatpak, native]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: '{webos,linux,windows,flatpak}'
+          pattern: '{webos,linux,windows,flatpak,native-ipk}'
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: artifacts/*
+
+  native:
+    runs-on: ubuntu-24.04-arm      # the webOS native toolchain has no x86 Linux build
+    steps:
+      - uses: actions/checkout@v4
+      - name: webOS toolchain
+        run: |
+          set -e
+          REL=webos-d7ed7ee.6
+          curl -fsSL --retry 5 -o ndk.tar.bz2 "https://github.com/webosbrew/native-toolchain/releases/download/$REL/arm-webos-linux-gnueabi_sdk-buildroot_linux-aarch64.tar.bz2"
+          echo "45a2d12ff557457d92cde4fddaa77a6f1090fca03adc43bb74397e5e0c379501  ndk.tar.bz2" | sha256sum -c -
+          mkdir -p "$HOME/webos-ndk" && tar -xjf ndk.tar.bz2 -C "$HOME/webos-ndk"
+      - name: HarfBuzz source (text shaping)
+        run: |
+          set -e
+          curl -fsSL --retry 5 -o hb.tar.xz https://github.com/harfbuzz/harfbuzz/releases/download/10.1.0/harfbuzz-10.1.0.tar.xz
+          echo "6ce3520f2d089a33cef0fc48321334b8e0b72141f6a763719aaaecd2779ecb82  hb.tar.xz" | sha256sum -c -
+          mkdir -p native/third_party && tar -xJf hb.tar.xz -C native/third_party && mv native/third_party/harfbuzz-10.1.0 native/third_party/harfbuzz
+      - name: Build
+        working-directory: native
+        run: make WEBOS=1 NDK="$HOME/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot" OUT=build
+      - name: Package
+        run: |
+          set -e
+          npm install -g @webos-tools/cli
+          mkdir -p stage out
+          cp native/build/couchtunes-native stage/
+          VER="0.1.${GITHUB_RUN_NUMBER}"
+          sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VER\"/" native/pkg/appinfo.json
+          cp native/pkg/appinfo.json native/pkg/icon.png native/pkg/largeIcon.png native/pkg/splash.png stage/
+          cp native/assets/*.ttf stage/
+          ares-package stage -o out --no-minify
+      - uses: actions/upload-artifact@v4
+        with: { name: native-ipk, path: out/*.ipk }
 
   homebrew-repo:
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')   # pre-releases never reach the Homebrew Channel list
@@ -112,7 +146,9 @@ jobs:
         with: { node-version: 22 }
       - uses: actions/download-artifact@v4
         with: { name: webos, path: ipk }
-      - run: node scripts/gen-hbc-repo.mjs ipk/*.ipk "${{ github.repository_owner }}" "${{ github.event.repository.name }}" "${{ github.ref_name }}" site
+      - uses: actions/download-artifact@v4
+        with: { name: native-ipk, path: native-ipk }
+      - run: node scripts/gen-hbc-repo.mjs ipk/*.ipk "${{ github.repository_owner }}" "${{ github.event.repository.name }}" "${{ github.ref_name }}" site native-ipk/*.ipk
       - uses: actions/download-artifact@v4
         with: { name: flatpak, path: flatpak-bundle }
       - name: Build the signed Flatpak repository
@@ -146,7 +182,7 @@ jobs:
         run: |
           mkdir -p site
           base="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${{ github.event.repository.name }}"
-          for f in apps.json com.cadence.navidrome.manifest.json icon-v2.png; do
+          for f in apps.json com.cadence.navidrome.manifest.json icon-v2.png tv.captechomar.couchtunes.manifest.json native-icon.png; do
             code="$(curl -s --retry 3 -o "site/$f" -w '%{http_code}' "$base/$f" || true)"
             if [ "$code" = 404 ]; then rm -f "site/$f"; elif [ "$code" != 200 ]; then echo "Could not fetch $f (HTTP $code); stopping so nothing gets overwritten."; exit 1; fi
           done
