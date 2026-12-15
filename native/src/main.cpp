@@ -799,6 +799,7 @@ static float anim(const std::string& k, bool on) {
 }
 static float animC(const Card& c, bool on) { return anim(std::to_string(animCtx) + c.id, on); }
 
+static bool gThrottled = false;
 static float navHx = -1, navHw = 0, navVx = 0, navVw = 0;
 static void drawNav(float dt) {
   static const char* labels[4] = {"Listen now", "Now Playing", "Library", "Favorites"};
@@ -2592,7 +2593,8 @@ int main(int argc, char** argv) {
   while (!quitReq) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-      lastInT = SDL_GetTicks();
+      if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEWHEEL || e.type == SDL_TEXTINPUT || e.type == SDL_QUIT || e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_JOYBUTTONDOWN || e.type == SDL_CONTROLLERAXISMOTION
+          || (e.type == SDL_MOUSEMOTION && (e.motion.xrel || e.motion.yrel))) lastInT = SDL_GetTicks();   // only real input wakes the screen; the TV's housekeeping events must not
       if (e.type == SDL_QUIT) { if (quitOpen) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
       else if (e.type == SDL_KEYDOWN) {
         if (e.key.keysym.sym == SDLK_BACKSPACE && tab == T_SEARCH && pages.empty() && !npOpen) { sqBack(); continue; }
@@ -2693,13 +2695,14 @@ int main(int argc, char** argv) {
     }
     if (!audioOk || !(mixFlags & MIX_INIT_MP3)) drawText(F(20, 0), std::string(audioOk ? "" : "audio device failed. ") + ((mixFlags & MIX_INIT_MP3) ? "" : "mp3 decoder missing"), 20, H - 16, {250, 36, 60, 255});
     if (perfShow) { static float worst = 0, avg = 0; static Uint32 wT = 0; float ft = dt * 1000.f; avg += (ft - avg) * 0.05f; if (ft > worst || SDL_GetTicks() - wT > 2000) { worst = ft; wT = SDL_GetTicks(); }
-      char pb[120]; snprintf(pb, sizeof pb, "%d fps   %.0f ms avg   %.0f ms worst   covers loading %d", fps, avg, worst, coversPending.load()); int tw = textW(F(20, 1), pb) + 28; rr(W - tw - 20, 16, tw, 40, 12, {0, 0, 0, 255}, 170); drawText(F(20, 1), pb, W - tw - 6, 43, {255, 255, 255, 255}); }
+      char pb[120]; snprintf(pb, sizeof pb, "%d fps   %.0f ms avg   %.0f ms worst   covers loading %d%s", fps, avg, worst, coversPending.load(), gThrottled ? "   idle" : ""); int tw = textW(F(20, 1), pb) + 28; rr(W - tw - 20, 16, tw, 40, 12, {0, 0, 0, 255}, 170); drawText(F(20, 1), pb, W - tw - 6, 43, {255, 255, 255, 255}); }
     if (getenv("COUCHTUNES_DEBUG")) drawText(F(18, 0), std::to_string(fps) + " fps  " + lastKey, W - 20, H - 14, TH.fg2, 0, 2);
     SDL_RenderPresent(R);
     frameNo++;
     if (!shot) {   // idle: nothing pressed for a while and nothing that needs smooth motion on screen, so sleep (any key wakes it at once)
       bool smooth = splashTex || coversPending.load() > 0 || frameNo - textDeferredFrame < 30 || (npE > 0 && (npMode == 2 || player.radioOn)) || SDL_GetTicks() < toastUntil || loginOpen;
-      if (!smooth && SDL_GetTicks() - lastInT > 2500) { SDL_Event ev; if (SDL_WaitEventTimeout(&ev, 90)) SDL_PushEvent(&ev); }
+      gThrottled = false;
+      if (!smooth && SDL_GetTicks() - lastInT > 2500) { gThrottled = true; SDL_Event ev; if (SDL_WaitEventTimeout(&ev, 90)) SDL_PushEvent(&ev); }
     }
     if (shot && frameNo >= shotFrames && (!script || stepAt >= steps.size())) { savePng(shot); quitReq = true; }
     if (shot) SDL_Delay(16);
