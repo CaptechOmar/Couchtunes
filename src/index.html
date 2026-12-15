@@ -972,7 +972,7 @@ kbd{display:inline-flex;align-items:center;justify-content:center;min-width:2rem
     </div>
     <div class="srow"><h3>Appearance</h3>
       <div class="chips" id="seg-theme">
-        <button type="button" data-theme-set="auto"><b>Auto</b><small>Follows your device</small></button>
+        <button type="button" data-theme-set="auto" id="theme-auto"><b>Auto</b><small>Follows your device</small></button>
         <button type="button" data-theme-set="light"><b>Light</b><small>Bright background</small></button>
         <button type="button" data-theme-set="dark"><b>Dark</b><small>Easy on the eyes</small></button>
       </div>
@@ -2628,11 +2628,13 @@ document.addEventListener('click', e => {
 
 /* ---------- theme + settings ---------- */
 let theme = store.get('cadence.theme', 'auto');
+if (TV && theme === 'auto') theme = 'dark';   // on a TV there is no device setting to follow, so Auto is not offered
 function setTheme(t) {
   theme = t; store.set('cadence.theme', t);
   if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t);
   $$('#seg-theme button').forEach(b => b.classList.toggle('on', b.dataset.themeSet === t));
 }
+if (TV) { const a = document.getElementById('theme-auto'); if (a) a.remove(); }
 function openSettings() {
   if ($('#settings').hidden) { rememberFocus('settings'); pushOv('settings'); }
   $('#settings').hidden = false;
