@@ -2,10 +2,6 @@
   <img src="docs/logo.svg" width="128" height="128" alt="Couchtunes logo">
 </p>
 
-<p align="center">
-  <a href="https://flatpark.org/apps/io.github.captechomar.Couchtunes/"><img src="https://img.shields.io/badge/Install%20from-FlatPark-e4374b?style=for-the-badge&logo=flatpak&logoColor=white" alt="Install from FlatPark"></a>
-</p>
-
 # Couchtunes
 
 *Formerly called Cadence.*
@@ -68,6 +64,8 @@ Couchtunes talks to any Subsonic or OpenSubsonic server and is designed to be dr
 - One HTML file, no build step and no tracking. Your password is never stored, only a Subsonic token
 
 ## Install
+
+[![Get it on FlatPark](https://flatpark.org/badges/get-it-on-flatpark.svg)](https://flatpark.org/apps/io.github.captechomar.Couchtunes/)
 
 Download the latest files from the [Releases](../../releases) page.
 
