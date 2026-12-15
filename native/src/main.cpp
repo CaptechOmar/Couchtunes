@@ -2588,9 +2588,11 @@ int main(int argc, char** argv) {
   size_t stepAt = 0; int lastStepFrame = 0;
 
   Uint32 last = SDL_GetTicks(), fpsT = last; int fpsN = 0, fps = 0; int mouseX = -1, mouseY = -1;
+  Uint32 lastInT = last;   // last remote, key or mouse event: after a while with nothing happening the screen is redrawn only about 10 times a second
   while (!quitReq) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
+      lastInT = SDL_GetTicks();
       if (e.type == SDL_QUIT) { if (quitOpen) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
       else if (e.type == SDL_KEYDOWN) {
         if (e.key.keysym.sym == SDLK_BACKSPACE && tab == T_SEARCH && pages.empty() && !npOpen) { sqBack(); continue; }
@@ -2695,6 +2697,10 @@ int main(int argc, char** argv) {
     if (getenv("COUCHTUNES_DEBUG")) drawText(F(18, 0), std::to_string(fps) + " fps  " + lastKey, W - 20, H - 14, TH.fg2, 0, 2);
     SDL_RenderPresent(R);
     frameNo++;
+    if (!shot) {   // idle: nothing pressed for a while and nothing that needs smooth motion on screen, so sleep (any key wakes it at once)
+      bool smooth = splashTex || coversPending.load() > 0 || frameNo - textDeferredFrame < 30 || (npE > 0 && (npMode == 2 || player.radioOn)) || SDL_GetTicks() < toastUntil || loginOpen;
+      if (!smooth && SDL_GetTicks() - lastInT > 2500) { SDL_Event ev; if (SDL_WaitEventTimeout(&ev, 90)) SDL_PushEvent(&ev); }
+    }
     if (shot && frameNo >= shotFrames && (!script || stepAt >= steps.size())) { savePng(shot); quitReq = true; }
     if (shot) SDL_Delay(16);
   }
