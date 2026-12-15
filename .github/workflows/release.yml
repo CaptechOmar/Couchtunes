@@ -180,9 +180,9 @@ jobs:
         with: { name: flatpak, path: flatpak-bundle }
       - name: Keep the Homebrew Channel files that are already published
         run: |
-          mkdir -p site
+          mkdir -p site/screenshots
           base="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${{ github.event.repository.name }}"
-          for f in apps.json com.cadence.navidrome.manifest.json icon-v2.png tv.captechomar.couchtunes.manifest.json native-icon.png web-description.md native-description.md; do
+          for f in apps.json com.cadence.navidrome.manifest.json icon-v2.png tv.captechomar.couchtunes.manifest.json native-icon.png web-description.html native-description.html screenshots/listen-now.jpg screenshots/now-playing.jpg screenshots/lyrics.jpg screenshots/library-albums.jpg screenshots/album-view.jpg screenshots/search.jpg; do
             code="$(curl -s --retry 3 -o "site/$f" -w '%{http_code}' "$base/$f" || true)"
             if [ "$code" = 404 ]; then rm -f "site/$f"; elif [ "$code" != 200 ]; then echo "Could not fetch $f (HTTP $code); stopping so nothing gets overwritten."; exit 1; fi
           done
