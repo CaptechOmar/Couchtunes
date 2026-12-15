@@ -37,7 +37,7 @@ Couchtunes is an independent, open-source project (MIT). It is not affiliated wi
 `;
 }
 const manifest = {
-  id: info.id, version: info.version, type: info.type, title: `${info.title} Web`,   // only the listing says Web; the app keeps its own name
+  id: info.id, version: (basename(ipk).match(/_(\d[^_]*)_/) || [])[1] || info.version, type: info.type, title: `${info.title} Web`,   // only the listing says Web; the app keeps its own name
   appDescription: 'Apple Music-style client for Navidrome and other Subsonic servers.',
   iconUri, sourceUrl: `https://github.com/${owner}/${repo}`, rootRequired: false,
   ipkUrl: `https://github.com/${owner}/${repo}/releases/download/${tag}/${basename(ipk)}`,
