@@ -534,21 +534,44 @@ struct Player {
     stopMusic(); idx = i; loading = true; error.clear();
     int my = ++token; std::string id = queue[i].id;
     if (queue[i].radio) { loading = false; radioOn = true; radio.start(queue[i].stream, cfg.insecure); playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; return; }
+    if (!forceMp3 && preState == 2 && preId == id) {   // the next song was already downloaded while the last one played
+      std::string body = std::move(preData); preData.clear(); preState = 0; preId.clear(); finish(my, true, 200, i, false, id, std::move(body)); return;
+    }
     pool.push([this, my, id, i, forceMp3] {
       std::string body; long code = 0;
       bool ok = httpGet(apiUrl("stream", "id=" + urlEnc(id) + (setQuality || forceMp3 ? "&format=mp3&maxBitRate=" + std::to_string(setQuality ? setQuality : 320) : std::string("&format=raw"))), body, &code);
-      postMain([this, my, ok, code, i, forceMp3, id, body = std::move(body)]() mutable {
-        if (my != token) return;
-        loading = false;
-        if (!ok) { error = "Could not load the song (" + std::to_string(code) + ")"; return; }
-        data = std::move(body);
-        mus = Mix_LoadMUS_RW(SDL_RWFromConstMem(data.data(), (int)data.size()), 0);
-        if (!mus && !forceMp3) { data.clear(); start(i, true); return; }   // a format this TV cannot decode (FLAC, for example): ask the server for an MP3 instead
-        if (!mus) error = std::string("Cannot play this format: ") + Mix_GetError();
-        else if (Mix_PlayMusic(mus, 1) != 0) error = std::string("Audio error: ") + Mix_GetError();
-        else { playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; scrobbled = false; scrobble(id, false); }   // tell the server what is playing now
+      postMain([this, my, ok, code, i, forceMp3, id, body = std::move(body)]() mutable { finish(my, ok, code, i, forceMp3, id, std::move(body)); });
+    });
+  }
+  // preloading: while a song plays, the next one in the queue is downloaded so skipping starts instantly
+  std::string preId, preData; int preState = 0, preTok = 0;   // 0 none, 1 downloading, 2 ready
+  void preload() {
+    if (radioOn || !playing || idx < 0) return;
+    int n = repeat == 2 ? idx : idx + 1 < (int)queue.size() ? idx + 1 : repeat == 1 ? 0 : -1;
+    if (n < 0 || queue[n].radio) return;
+    const std::string id = queue[n].id;
+    if (preId == id && preState) return;
+    preId = id; preState = 1; preData.clear(); int pt = ++preTok;
+    pool.push([this, id, pt] {
+      std::string body; long code = 0;
+      bool ok = httpGet(apiUrl("stream", "id=" + urlEnc(id) + (setQuality ? "&format=mp3&maxBitRate=" + std::to_string(setQuality) : std::string("&format=raw"))), body, &code);
+      postMain([this, id, pt, ok, body = std::move(body)]() mutable {
+        if (pt != preTok || preId != id) return;
+        if (!ok || body.size() > 90u * 1024 * 1024) { preState = 3; return; }
+        preData = std::move(body); preState = 2;
       });
     });
+  }
+  void finish(int my, bool ok, long code, int i, bool forceMp3, const std::string& id, std::string body) {
+    if (my != token) return;
+    loading = false;
+    if (!ok) { error = "Could not load the song (" + std::to_string(code) + ")"; return; }
+    data = std::move(body);
+    mus = Mix_LoadMUS_RW(SDL_RWFromConstMem(data.data(), (int)data.size()), 0);
+    if (!mus && !forceMp3) { data.clear(); start(i, true); return; }   // a format this TV cannot decode (FLAC, for example): ask the server for an MP3 instead
+    if (!mus) error = std::string("Cannot play this format: ") + Mix_GetError();
+    else if (Mix_PlayMusic(mus, 1) != 0) error = std::string("Audio error: ") + Mix_GetError();
+    else { playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; scrobbled = false; scrobble(id, false); }   // tell the server what is playing now
   }
   static void scrobble(const std::string& id, bool submission) {
     pool.push([id, submission] { std::string err; apiCall("scrobble", "id=" + urlEnc(id) + (submission ? "&submission=true" : "&submission=false"), &err); });
@@ -557,6 +580,7 @@ struct Player {
     if (!radioOn && playing && !paused && !scrobbled && idx >= 0 && idx < (int)queue.size()) {   // counted as played after half the song (at most 4 minutes) and at least 15 seconds, like the original
       double e = elapsed(), d = queue[idx].duration; if (e > 15 && e > std::min(d * 0.5, 240.0)) { scrobbled = true; scrobble(queue[idx].id, true); }
     }
+    if (playing && !paused && !radioOn && elapsed() > 2 && (preState == 0 || (idx + 1 < (int)queue.size() && preId != queue[idx + 1].id && repeat != 2))) preload();
     if (radioOn) { if (radio.failed) { radioOn = false; radio.stop(); playing = false; error = "Couldn't play this station. It may be offline."; } return; }
     if (playing && !paused && !Mix_PlayingMusic()) {
       playing = false;
