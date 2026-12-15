@@ -38,7 +38,7 @@ Couchtunes is an independent, open-source project (MIT). It is not affiliated wi
 }
 const manifest = {
   id: info.id, version: (basename(ipk).match(/_(\d[^_]*)_/) || [])[1] || info.version, type: info.type, title: `${info.title} Web`,   // only the listing says Web; the app keeps its own name
-  appDescription: 'Apple Music-style client for Navidrome and other Subsonic servers.',
+  appDescription: 'An Apple Music-style player for your own Navidrome (or any Subsonic) server, made for the TV remote. Listen now, Library, Favorites and Search with an on-screen keyboard; Now Playing with an Up next queue and synced lyrics; internet radio; light and dark themes. This is the web version. Couchtunes Native in this list is a faster, lighter rewrite with the same look: install only one of them. Screenshots and more: https://github.com/' + owner + '/' + repo,
   iconUri, sourceUrl: `https://github.com/${owner}/${repo}`, rootRequired: false,
   ipkUrl: `https://github.com/${owner}/${repo}/releases/download/${tag}/${basename(ipk)}`,
   ipkHash: { sha256: createHash('sha256').update(readFileSync(ipk)).digest('hex') },
@@ -57,7 +57,7 @@ if (nativeIpk) {
   const nVer = (basename(nativeIpk).match(/_(\d[^_]*)_/) || [])[1] || n.version;   // ares-package names the file <id>_<version>_<arch>.ipk
   const nManifest = {
     id: n.id, version: nVer, type: 'native', title: `${n.title} Native`,
-    appDescription: 'Native (C++/SDL2) Couchtunes for webOS: the same Apple Music-style player, built for speed.',
+    appDescription: 'The native (C++/SDL2) version of Couchtunes: the same Apple Music-style Navidrome player, but it opens faster, scrolls smoother and uses far less CPU and memory while music plays. Listen now, Library, Favorites and Search; Now Playing with Up next and synced lyrics; internet radio; scrobbling; the next song preloads. Install only one of Couchtunes Web and Couchtunes Native. Screenshots and more: https://github.com/' + owner + '/' + repo,
     iconUri: nIconUri, sourceUrl: `https://github.com/${owner}/${repo}`, rootRequired: false,
     ipkUrl: `https://github.com/${owner}/${repo}/releases/download/${tag}/${basename(nativeIpk)}`,
     ipkHash: { sha256: createHash('sha256').update(readFileSync(nativeIpk)).digest('hex') },
