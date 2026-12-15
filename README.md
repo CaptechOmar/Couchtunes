@@ -2,6 +2,10 @@
   <img src="docs/logo.svg" width="128" height="128" alt="Couchtunes logo">
 </p>
 
+<p align="center">
+  <a href="https://flatpark.org/apps/io.github.captechomar.Couchtunes/"><img src="https://img.shields.io/badge/Install%20from-FlatPark-e4374b?style=for-the-badge&logo=flatpak&logoColor=white" alt="Install from FlatPark"></a>
+</p>
+
 # Couchtunes
 
 *Formerly called Cadence.*
@@ -72,6 +76,7 @@ Download the latest files from the [Releases](../../releases) page.
 | **LG webOS TV** | `com.cadence.navidrome_*_all.ipk` | Needs a TV in developer mode or rooted with the Homebrew Channel. `ares-install --device <tv> com.cadence.navidrome_*_all.ipk` |
 | **LG webOS (Homebrew Channel)** | repository link | In Homebrew Channel: Settings, Add repository, then paste `https://captechomar.github.io/Couchtunes/apps.json` |
 | **Linux (any)** | `Couchtunes-*-linux-x86_64.AppImage` | `chmod +x` it and run it. It carries update information, so [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) (or AppImageUpdate) can update it for you |
+| **Linux (FlatPark)** | [Couchtunes on FlatPark](https://flatpark.org/apps/io.github.captechomar.Couchtunes/) | Add the [FlatPark remote](https://flatpark.org/docs/users/setup/), then `flatpak install flatpark io.github.captechomar.Couchtunes`, or press Install on the app page. |
 | **Linux (Flatpak)** | [`couchtunes.flatpakref`](https://captechomar.github.io/Couchtunes/flatpak/couchtunes.flatpakref) | `flatpak install --user https://captechomar.github.io/Couchtunes/flatpak/couchtunes.flatpakref`. After that, updates come with `flatpak update` or your software center. |
 | Linux (Flatpak beta) | [`couchtunes-beta.flatpakref`](https://captechomar.github.io/Couchtunes/flatpak/couchtunes-beta.flatpakref) | `flatpak install --user https://captechomar.github.io/Couchtunes/flatpak/couchtunes-beta.flatpakref`. Gets the pre-releases. Start it with `flatpak run io.github.captechomar.Couchtunes//beta`. |
 | Linux (Flatpak file) | `Couchtunes.flatpak` | `flatpak install --user ./Couchtunes.flatpak` (no automatic updates) |
