@@ -124,7 +124,7 @@ jobs:
           npm install -g @webos-tools/cli
           mkdir -p stage out
           cp native/build/couchtunes-native stage/
-          VER="0.1.${GITHUB_RUN_NUMBER}"
+          VER="0.2.${GITHUB_RUN_NUMBER}"
           sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VER\"/" native/pkg/appinfo.json
           cp native/pkg/appinfo.json native/pkg/icon.png native/pkg/largeIcon.png native/pkg/splash.png stage/
           cp native/assets/*.ttf stage/
