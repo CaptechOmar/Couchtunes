@@ -11,7 +11,7 @@ const info = JSON.parse(readFileSync(new URL('../webos/appinfo.json', import.met
 const pages = `https://${owner.toLowerCase()}.github.io/${repo}`;
 const iconUri = `${pages}/${info.icon}`;
 const manifest = {
-  id: info.id, version: info.version, type: info.type, title: info.title,
+  id: info.id, version: info.version, type: info.type, title: `${info.title} Web`,   // only the listing says Web; the app keeps its own name
   appDescription: 'Apple Music-style client for Navidrome and other Subsonic servers.',
   iconUri, sourceUrl: `https://github.com/${owner}/${repo}`, rootRequired: false,
   ipkUrl: `https://github.com/${owner}/${repo}/releases/download/${tag}/${basename(ipk)}`,
@@ -20,7 +20,7 @@ const manifest = {
 };
 const manifestFile = `${info.id}.manifest.json`;
 const index = { packages: [{
-  id: info.id, title: info.title, iconUri,
+  id: info.id, title: `${info.title} Web`, iconUri,
   manifestUrl: `${pages}/${manifestFile}`, manifest,
   pool: 'main', shortDescription: 'Apple Music-style Navidrome client',
 }] };
@@ -30,7 +30,7 @@ if (nativeIpk) {
   const nIcon = 'native-icon.png', nIconUri = `${pages}/${nIcon}`;
   const nVer = (basename(nativeIpk).match(/_(\d[^_]*)_/) || [])[1] || n.version;   // ares-package names the file <id>_<version>_<arch>.ipk
   const nManifest = {
-    id: n.id, version: nVer, type: 'native', title: n.title,
+    id: n.id, version: nVer, type: 'native', title: `${n.title} Native`,
     appDescription: 'Native (C++/SDL2) Couchtunes for webOS: the same Apple Music-style player, built for speed.',
     iconUri: nIconUri, sourceUrl: `https://github.com/${owner}/${repo}`, rootRequired: false,
     ipkUrl: `https://github.com/${owner}/${repo}/releases/download/${tag}/${basename(nativeIpk)}`,
@@ -40,7 +40,7 @@ if (nativeIpk) {
   mkdirSync(out, { recursive: true });
   copyFileSync(new URL(`../native/pkg/${n.icon}`, import.meta.url), `${out}/${nIcon}`);
   writeFileSync(`${out}/${n.id}.manifest.json`, JSON.stringify(nManifest, null, 2));
-  packages.push({ id: n.id, title: `${n.title} (native)`, iconUri: nIconUri, manifestUrl: `${pages}/${n.id}.manifest.json`, manifest: nManifest, pool: 'main', shortDescription: 'Native version of Couchtunes (faster on the TV)' });
+  packages.push({ id: n.id, title: `${n.title} Native`, iconUri: nIconUri, manifestUrl: `${pages}/${n.id}.manifest.json`, manifest: nManifest, pool: 'main', shortDescription: 'Native version of Couchtunes (faster on the TV)' });
 }
 mkdirSync(out, { recursive: true });
 copyFileSync(new URL(`../webos/${info.icon}`, import.meta.url), `${out}/${info.icon}`);
