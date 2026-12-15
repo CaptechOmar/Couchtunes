@@ -2628,7 +2628,7 @@ document.addEventListener('click', e => {
 
 /* ---------- theme + settings ---------- */
 let theme = store.get('cadence.theme', 'auto');
-if (TV && theme === 'auto') theme = 'dark';   // on a TV there is no device setting to follow, so Auto is not offered
+if (TV && theme === 'auto') theme = 'light';   // on a TV there is no device setting to follow, so Auto is not offered
 function setTheme(t) {
   theme = t; store.set('cadence.theme', t);
   if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t);
