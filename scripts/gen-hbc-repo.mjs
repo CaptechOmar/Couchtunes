@@ -8,7 +8,8 @@ import { basename } from 'node:path';
 const [ipk, owner, repo, tag, out, nativeIpk] = process.argv.slice(2);
 if (!out) { console.error('usage: gen-hbc-repo.mjs <ipk> <owner> <repo> <tag> <out-dir>'); process.exit(1); }
 const info = JSON.parse(readFileSync(new URL('../webos/appinfo.json', import.meta.url)));
-const pages = `https://${owner.toLowerCase()}.github.io/${repo}`;
+const pages = process.env.HBC_BASE || `https://${owner.toLowerCase()}.github.io/${repo}`;   // a beta list is served from a branch instead of Pages
+const suffix = process.env.HBC_TITLE_SUFFIX || '';
 const iconUri = `${pages}/${info.icon}`;
 
 const shots = [['listen-now', 'Listen now'], ['now-playing', 'Now Playing'], ['lyrics', 'Synced lyrics'], ['library-albums', 'Library'], ['album-view', 'An album'], ['search', 'Search']];
@@ -33,7 +34,7 @@ ${shots.map(([f, t]) => `<p><img src="${pages}/screenshots/${f}.jpg" alt="${t}" 
 `;
 }
 const manifest = {
-  id: info.id, version: (basename(ipk).match(/_(\d[^_]*)_/) || [])[1] || info.version, type: info.type, title: `${info.title} Web`,   // only the listing says Web; the app keeps its own name
+  id: info.id, version: (basename(ipk).match(/_(\d[^_]*)_/) || [])[1] || info.version, type: info.type, title: `${info.title} Web${suffix}`,   // only the listing says Web; the app keeps its own name
   appDescription: 'An Apple Music-style player for your own Navidrome (or any Subsonic) server, made for the TV remote. Listen now, Library, Favorites and Search with an on-screen keyboard; Now Playing with an Up next queue and synced lyrics; internet radio; light and dark themes. This is the web version. Couchtunes Native in this list is a faster, lighter rewrite with the same look: install only one of them. Screenshots and more: https://github.com/' + owner + '/' + repo,
   iconUri, sourceUrl: `https://github.com/${owner}/${repo}`, rootRequired: false,
   ipkUrl: `https://github.com/${owner}/${repo}/releases/download/${tag}/${basename(ipk)}`,
@@ -42,7 +43,7 @@ const manifest = {
 };
 const manifestFile = `${info.id}.manifest.json`;
 const index = { packages: [{
-  id: info.id, title: `${info.title} Web`, iconUri,
+  id: info.id, title: `${info.title} Web${suffix}`, iconUri,
   manifestUrl: `${pages}/${manifestFile}`, manifest,
   pool: 'main', category: 'multimedia', shortDescription: 'Apple Music-style Navidrome client (web version)', fullDescriptionUrl: `${pages}/web-description.html`,
 }] };
@@ -52,7 +53,7 @@ if (nativeIpk) {
   const nIcon = 'native-icon.png', nIconUri = `${pages}/${nIcon}`;
   const nVer = (basename(nativeIpk).match(/_(\d[^_]*)_/) || [])[1] || n.version;   // ares-package names the file <id>_<version>_<arch>.ipk
   const nManifest = {
-    id: n.id, version: nVer, type: 'native', title: `${n.title} Native`,
+    id: n.id, version: nVer, type: 'native', title: `${n.title} Native${suffix}`,
     appDescription: 'The native (C++/SDL2) version of Couchtunes: the same Apple Music-style Navidrome player, but it opens faster, scrolls smoother and uses far less CPU and memory while music plays. Listen now, Library, Favorites and Search; Now Playing with Up next and synced lyrics; internet radio; scrobbling; the next song preloads. Install only one of Couchtunes Web and Couchtunes Native. Screenshots and more: https://github.com/' + owner + '/' + repo,
     iconUri: nIconUri, sourceUrl: `https://github.com/${owner}/${repo}`, rootRequired: false,
     ipkUrl: `https://github.com/${owner}/${repo}/releases/download/${tag}/${basename(nativeIpk)}`,
@@ -63,7 +64,7 @@ if (nativeIpk) {
   copyFileSync(new URL(`../native/pkg/${n.icon}`, import.meta.url), `${out}/${nIcon}`);
   writeFileSync(`${out}/native-description.html`, description('native'));
   writeFileSync(`${out}/${n.id}.manifest.json`, JSON.stringify(nManifest, null, 2));
-  packages.push({ id: n.id, title: `${n.title} Native`, iconUri: nIconUri, manifestUrl: `${pages}/${n.id}.manifest.json`, manifest: nManifest, pool: 'main', category: 'multimedia', shortDescription: 'Native version of Couchtunes: faster, lighter', fullDescriptionUrl: `${pages}/native-description.html` });
+  packages.push({ id: n.id, title: `${n.title} Native${suffix}`, iconUri: nIconUri, manifestUrl: `${pages}/${n.id}.manifest.json`, manifest: nManifest, pool: 'main', category: 'multimedia', shortDescription: 'Native version of Couchtunes: faster, lighter', fullDescriptionUrl: `${pages}/native-description.html` });
 }
 mkdirSync(`${out}/screenshots`, { recursive: true });
 for (const [f] of shots) copyFileSync(new URL(`../docs/hbc/${f}.jpg`, import.meta.url), `${out}/screenshots/${f}.jpg`);

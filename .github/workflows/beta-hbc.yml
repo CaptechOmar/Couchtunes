@@ -1,0 +1,23 @@
+name: Beta Homebrew Channel list
+
+# Publishes the Homebrew Channel list for a pre-release on the hbc-beta branch:
+#   https://raw.githubusercontent.com/CaptechOmar/Couchtunes/hbc-beta/apps.json
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Pre-release tag (for example v2.16.11-beta.1)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  beta-list:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: scripts/publish-hbc-beta.sh "${{ inputs.tag }}"

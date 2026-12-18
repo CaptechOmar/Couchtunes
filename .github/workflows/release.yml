@@ -166,6 +166,18 @@ jobs:
       - id: deploy
         uses: actions/deploy-pages@v4
 
+  hbc-beta:
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')   # a pre-release gets its own list, on the hbc-beta branch
+    needs: release
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: scripts/publish-hbc-beta.sh "${{ github.ref_name }}"
+
   flatpak-beta:
     if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')   # pre-releases only update the Flatpak beta channel
     needs: release
