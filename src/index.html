@@ -3041,6 +3041,8 @@ function onKeyDown(e) {
   if (e.key === 'MediaPlayPause') { toggle(); e.preventDefault(); return; }
   if (e.key === 'MediaTrackNext') { next(false); e.preventDefault(); return; }
   if (e.key === 'MediaTrackPrevious') { prev(); e.preventDefault(); return; }
+  if ((k === 427 || (REAL_TV && k === 33) || e.key === 'ChannelUp') && !typing(a)) { next(false); e.preventDefault(); return; }   // the remote's CH+ / CH- act as next / previous
+  if ((k === 428 || (REAL_TV && k === 34) || e.key === 'ChannelDown') && !typing(a)) { prev(); e.preventDefault(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   // Single-key shortcuts when nothing is being typed: K play/pause, N Now Playing, comma / period previous / next
   if (!typing(a) && !(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) && !e.shiftKey && $('#quit').hidden && !(a && a.closest && a.closest('.osk'))) {
@@ -3065,6 +3067,8 @@ function onKeyDown(e) {
   // Media keys (webOS remote)
   if (e.key === 'MediaTrackNext') { next(false); e.preventDefault(); return; }
   if (e.key === 'MediaTrackPrevious') { prev(); e.preventDefault(); return; }
+  if ((k === 427 || (REAL_TV && k === 33) || e.key === 'ChannelUp') && !typing(a)) { next(false); e.preventDefault(); return; }   // the remote's CH+ / CH- act as next / previous
+  if ((k === 428 || (REAL_TV && k === 34) || e.key === 'ChannelDown') && !typing(a)) { prev(); e.preventDefault(); return; }
   if (k === 415) { audio.play().catch(() => {}); e.preventDefault(); return; }
   if (k === 19) { audio.pause(); e.preventDefault(); return; }
   if (k === 413) { audio.pause(); audio.currentTime = 0; e.preventDefault(); return; }
