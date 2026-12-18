@@ -68,6 +68,14 @@ svg.i{width:1.25rem;height:1.25rem;flex:none;display:block}
 .pill a,.pill button{display:flex;align-items:center;gap:.45rem;padding:.55rem 1.2rem;border-radius:2rem;font-size:1.02rem;font-weight:600;color:var(--fg);opacity:.74;white-space:nowrap;
   transition:background .15s ease,transform .15s ease,box-shadow .15s ease}
 .pill a.on{opacity:1;background:var(--sel)}
+.tv .pill{position:relative}
+.tv .pill a,.tv .pill button{position:relative;z-index:1}
+.pill .hl{display:none}
+.tv .pill .hl{display:block;position:absolute;left:0;top:0;border-radius:2rem;background:#fff;box-shadow:0 .5rem 1.4rem rgba(0,0,0,.3);opacity:0;pointer-events:none;z-index:0;
+  transition:transform .42s cubic-bezier(.34,1.4,.5,1),width .42s cubic-bezier(.34,1.4,.5,1),height .42s cubic-bezier(.34,1.4,.5,1),opacity .15s ease}
+.tv .pill .hl.snap{transition:opacity .15s ease}
+.tv .pill.hl-on .hl{opacity:1}
+.tv .pill.hl-on a:focus,.tv .pill.hl-on button:focus,.tv .pill.hl-on a:focus-visible,.tv .pill.hl-on button:focus-visible{background:transparent;box-shadow:none;transform:none;color:#111}
 .pill a:hover,.pill button:hover{opacity:1;background:var(--hover)}
 .pill svg.i{width:1.15rem;height:1.15rem;color:inherit}
 .pill .ico{padding:.55rem .8rem}
@@ -421,10 +429,15 @@ body.is-playing .np-art{transform:none;box-shadow:0 30px 80px rgba(0,0,0,.5)}
 /* Shuffle, Repeat, Lyrics and Up next: a soft rounded key. Switched on it is a light key with a dark icon; hovering or moving over it
    (mouse, keys, remote, controller) makes the corners slightly rounder, and the same key shape shows when it is off. */
 .np .ib.kk,.np .ib.kk:hover,.tv .np .ib.kk:focus,.tv .np .ib.kk:focus-visible{border-radius:.5rem}
-.np .ib.kk.on{background:#b4bbbd;color:#2a3235}
-.np .ib.kk.on:hover{background:#c0c6c8}
-.np .ib.kk.on:hover,.tv .np .ib.kk.on:focus,.tv .np .ib.kk.on:focus-visible{border-radius:.8rem}
-.tv .np .ib.kk.on:focus,.tv .np .ib.kk.on:focus-visible{background:#b4bbbd;color:#2a3235}
+/* The keys take a pale tint from the cover (set per song); off they are just a tinted icon, on they are a solid key with a dark icon. */
+.np{--kk-rgb:180,187,189;--kk-ink:#222a2d}
+.np .ib.kk,.np .ib.kk.sm{color:rgba(var(--kk-rgb),.92);transition:background .3s ease,color .2s ease}
+.np .ib.kk.on{background:rgba(var(--kk-rgb),.88);color:var(--kk-ink)}
+.np .ib.kk.on:hover{background:rgb(var(--kk-rgb))}
+.np .heart.kk.on{color:#ff5468}
+.tv .np .ib.kk:focus,.tv .np .ib.kk:focus-visible{color:var(--kk-ink)}
+.tv .np .ib.kk.on:focus,.tv .np .ib.kk.on:focus-visible{background:rgb(var(--kk-rgb));color:var(--kk-ink)}
+.tv .np .heart.kk.on:focus,.tv .np .heart.kk.on:focus-visible{color:#ff5468}
 .np .ib.big{width:min(5.4rem,10.5vh);height:min(5.4rem,10.5vh)}
 .np .ib.big svg.i{width:min(4rem,7.8vh);height:min(4rem,7.8vh)}
 .np .ib svg.i{width:1.5rem;height:1.5rem}
@@ -495,13 +508,23 @@ body.is-playing .np-art{transform:none;box-shadow:0 30px 80px rgba(0,0,0,.5)}
 .tv .trk:focus{background:var(--sel);outline-offset:-.2rem}
 .tv .trk:focus-visible{background:var(--sel);outline-offset:-.2rem}
 /* Full-screen player: focus is a soft white rounded square,like the Up next rows. */
-.tv .np .ib:focus,.tv .np .np-close:focus,.tv .np .btn-t:focus{
+.tv .np .np-close:focus,.tv .np .btn-t:focus{
   outline:none;box-shadow:none;background:rgba(255,255,255,.22);border-radius:1rem}
-.tv .np .ib:focus-visible,.tv .np .np-close:focus-visible,.tv .np .btn-t:focus-visible{
+.tv .np .np-close:focus-visible,.tv .np .btn-t:focus-visible{
   outline:none;box-shadow:none;background:rgba(255,255,255,.22);border-radius:1rem}
+/* Water drop: the highlight of the button you leave shrinks away while a new one swells up on the button you land on. */
+.tv .np .ib{position:relative;isolation:isolate}
+.tv .np .ib::before{content:"";position:absolute;inset:0;border-radius:1rem;background:rgba(255,255,255,.22);opacity:0;transform:scale(.5);z-index:-1;
+  transition:transform .2s ease-in,opacity .18s ease-in;pointer-events:none}
+.tv .np .ib.kk::before{border-radius:.5rem;background:rgba(var(--kk-rgb),.4)}
+.tv .np .ib:focus,.tv .np .ib:focus-visible{outline:none;box-shadow:none}
+.tv .np .ib:focus::before,.tv .np .ib:focus-visible::before{opacity:1;transform:scale(1);transition:transform .42s cubic-bezier(.34,1.56,.64,1),opacity .12s ease-out}
+.tv .np .ib.kk.on:focus::before{opacity:0}
+.tv .np .ib:focus,.tv .np .ib:focus-visible{background:transparent}
+.tv .np .ib.on:focus,.tv .np .ib.kk.on:focus,.tv .np .ib.kk.on:focus-visible{background:rgb(var(--kk-rgb))}
 .tv .np .btn-t:focus{border-radius:.7rem}
 .tv .np .btn-t:focus-visible{border-radius:.7rem}
-.tv .np .ib,.tv .np .btn-t{transition:background .15s ease}
+.tv .np .btn-t{transition:background .15s ease}
 .tv .trk .ib{opacity:1}
 
 /* ---------- album / artist / playlist layouts ---------- */
@@ -757,7 +780,7 @@ kbd{display:inline-flex;align-items:center;justify-content:center;min-width:2rem
 
 <div class="app" id="app" hidden>
   <header class="tabs" id="tabs">
-    <nav class="pill" id="nav" aria-label="Main">
+    <nav class="pill" id="nav" aria-label="Main"><i class="hl" aria-hidden="true"></i>
       <a href="#/listen" data-r="listen">Listen now</a>
       <button data-act="np" aria-label="Now Playing">Now Playing</button>
       <a href="#/library" data-r="library">Library</a>
@@ -804,7 +827,7 @@ kbd{display:inline-flex;align-items:center;justify-content:center;min-width:2rem
         <button class="ib sm kk" data-act="repeat" aria-label="Repeat"><svg class="i ic-rep"><use href="#i-repeat"/></svg><svg class="i ic-rep1"><use href="#i-repeat1"/></svg></button>
       </div>
       <div class="np-act">
-        <button class="ib heart" id="np-heart" data-act="star-current" aria-label="Favorite"><svg class="i"><use href="#i-heart"/></svg></button>
+        <button class="ib heart kk" id="np-heart" data-act="star-current" aria-label="Favorite"><svg class="i"><use href="#i-heart"/></svg></button>
         <button class="ib kk" data-act="lyrics" id="np-lyrics" aria-label="Lyrics"><svg class="i"><use href="#i-lyrics"/></svg></button>
         <button class="ib kk" data-act="queue" aria-label="Up next"><svg class="i"><use href="#i-queue"/></svg></button>
       </div>
@@ -1544,6 +1567,7 @@ function paintMeta() {
   $$('.js-art').forEach(e => setArt(e, s && !s.radio ? coverUrl(s.coverArt || s.id, e.closest('.np') ? 800 : 160) : ''));
   $('#np-bg').style.backgroundImage = s && s.radio ? radioBackdrop(s.title) : s && (s.coverArt || s.id) ? REAL_TV ? '' : `url("${coverUrl(s.coverArt || s.id, 200)}")` : '';
   softBackdrop(s && !s.radio && (s.coverArt || s.id) ? coverUrl(s.coverArt || s.id, 64) : '');
+  npAccent(s && !s.radio && (s.coverArt || s.id) ? coverUrl(s.coverArt || s.id, 64) : '');
   $$('.np-art').forEach(e => { e.style.background = s && s.radio ? radioTile(s.title) : ''; });
   document.title = s ? `${s.title} · ${s.artist}` : 'Couchtunes';
   setHeart(!!s && stars.has(s.id));
@@ -2014,6 +2038,45 @@ function softBackdrop(url) {
       g.globalCompositeOperation = 'overlay'; g.globalAlpha = .55; g.drawImage(b, 0, 0, 256, 144);   // a little extra color, like the saturation boost of the blurred version
       g.globalCompositeOperation = 'source-over'; g.globalAlpha = .36; g.fillStyle = '#000'; g.fillRect(0, 0, 256, 144);   // darken
       g.globalAlpha = 1;
+    } catch (e) {}
+  };
+  img.src = url;
+}
+
+/* TV: the focus highlight of the top bar is one white pill that glides (a little springy) from tab to tab. */
+(function () {
+  const nav = document.getElementById('nav'), hl = nav && nav.querySelector('.hl'); if (!hl) return;
+  let shown = false;
+  nav.addEventListener('focusin', e => {
+    const t = e.target.closest('a,button'); if (!t || !nav.contains(t) || !document.documentElement.classList.contains('tv')) return;
+    const k = 1.07, w = t.offsetWidth * k, h = t.offsetHeight * k, x = t.offsetLeft - (w - t.offsetWidth) / 2, y = t.offsetTop - (h - t.offsetHeight) / 2;
+    if (!shown) { hl.classList.add('snap'); }
+    hl.style.width = w + 'px'; hl.style.height = h + 'px'; hl.style.transform = `translate(${x}px,${y}px)`;
+    if (!shown) { void hl.offsetWidth; hl.classList.remove('snap'); }
+    shown = true; nav.classList.add('hl-on');
+  });
+  nav.addEventListener('focusout', () => { setTimeout(() => { if (!nav.contains(document.activeElement)) { shown = false; nav.classList.remove('hl-on'); } }, 0); });
+})();
+/* The Now Playing keys take a pale tint from the cover. The image is read through a second, CORS-enabled request;
+   when the server does not allow that, the neutral grey tint stays. */
+function npAccent(url) {
+  const root = document.querySelector('.np'); if (!root) return;
+  const reset = () => { root.style.removeProperty('--kk-rgb'); root.style.removeProperty('--kk-ink'); };
+  reset(); if (!url) return;
+  const img = new Image(); img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    try {
+      const c = document.createElement('canvas'); c.width = c.height = 8; const g = c.getContext('2d'); g.drawImage(img, 0, 0, 8, 8);
+      const d = g.getImageData(0, 0, 8, 8).data; let r = 0, gr = 0, b = 0;
+      for (let i = 0; i < d.length; i += 4) { r += d[i]; gr += d[i + 1]; b += d[i + 2]; }
+      r /= 64 * 255; gr /= 64 * 255; b /= 64 * 255;
+      const mx = Math.max(r, gr, b), mn = Math.min(r, gr, b), dl = mx - mn; let h = 0;
+      if (dl > 0.001) h = mx === r ? ((gr - b) / dl + 6) % 6 : mx === gr ? (b - r) / dl + 2 : (r - gr) / dl + 4;
+      h *= 60; const l0 = (mx + mn) / 2, s0 = dl < 0.001 ? 0 : dl / (1 - Math.abs(2 * l0 - 1));
+      const sat = s0 < 0.1 ? 0.08 : Math.min(0.65, Math.max(0.28, s0));
+      const hsl = (L, S) => { const a = S * Math.min(L, 1 - L), f = n => { const k = (n + h / 30) % 12; return L - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)].map(v => Math.round(v * 255)); };
+      root.style.setProperty('--kk-rgb', hsl(0.80, sat).join(','));
+      root.style.setProperty('--kk-ink', 'rgb(' + hsl(0.15, Math.min(sat, 0.5)).join(',') + ')');
     } catch (e) {}
   };
   img.src = url;
@@ -2765,18 +2828,57 @@ function pick(from, pool, dir, sameRow) {
   }
   return best;
 }
+// Smooth scrolling: the page, a row or the library list eases toward where the focus needs it (a critically damped spring, like the native app)
+// instead of jumping. A new target retargets the running motion; touching the scroll position by hand (wheel, page change) stops it.
+const smooth = new WeakMap();
+function pendingScroll(el, prop) { const s = smooth.get(el); return s && s[prop] && s[prop].run ? s[prop].t - el[prop] : 0; }
+function smoothTo(el, prop, target) {
+  const max = prop === 'scrollTop' ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth;
+  target = Math.max(0, Math.min(max, target));
+  let m = smooth.get(el); if (!m) smooth.set(el, m = {});
+  const s = m[prop] || (m[prop] = { run: false, t: target });
+  s.t = target; if (s.run) return;
+  if (Math.abs(target - el[prop]) < 1) return;
+  s.run = true; let x = el[prop], v = 0, last = performance.now(), mine = x;
+  const snap = el.style.scrollSnapType; if (prop === 'scrollLeft') el.style.scrollSnapType = 'none';
+  const done = () => { s.run = false; if (prop === 'scrollLeft') el.style.scrollSnapType = snap; };
+  const tick = now => {
+    if (Math.abs(el[prop] - mine) > 2) { done(); return; }      // someone else moved it: let go
+    const dt = Math.min(0.033, (now - last) / 1000); last = now;
+    const k = 260, c = 2 * Math.sqrt(k);
+    v += ((s.t - x) * k - v * c) * dt; x += v * dt;
+    if (Math.abs(s.t - x) < 0.6 && Math.abs(v) < 8) { el[prop] = s.t; done(); return; }
+    el[prop] = x; mine = el[prop];
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
 function reveal(el) {
-  if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  if (!view.contains(el)) return;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const row = el.closest('.row, .rrow'), nav = el.closest('.lib-nav'), inView = view.contains(el);
+  if (!row && !nav && !inView) { if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
+  if (row) {   // sideways: keep the focused card a little inside the row's edges
+    const rr = row.getBoundingClientRect(), r = el.getBoundingClientRect(), pend = pendingScroll(row, 'scrollLeft'), pad = rem * 2;
+    const left = r.left - pend, right = r.right - pend, base = row.scrollLeft + pend;
+    if (left < rr.left + pad) smoothTo(row, 'scrollLeft', base + left - (rr.left + pad));
+    else if (right > rr.right - pad) smoothTo(row, 'scrollLeft', base + right - (rr.right - pad));
+  }
+  if (nav) {   // the library's side list
+    const nr = nav.getBoundingClientRect(), r = el.getBoundingClientRect(), pend = pendingScroll(nav, 'scrollTop'), pad = rem * 1.6;
+    const top = r.top - pend, bottom = r.bottom - pend, base = nav.scrollTop + pend;
+    if (top < nr.top + pad) smoothTo(nav, 'scrollTop', base + top - (nr.top + pad));
+    else if (bottom > nr.bottom - pad) smoothTo(nav, 'scrollTop', base + bottom - (nr.bottom - pad));
+  }
+  if (!inView) return;
   const vr = view.getBoundingClientRect(), r0 = el.getBoundingClientRect(), card = el.closest('.card');
   // a cover's title and artist sit below it: keep those in view too
-  const r = card ? { top: r0.top, bottom: Math.max(r0.bottom, card.getBoundingClientRect().bottom) } : r0;
-  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  const off = r.top - vr.top + view.scrollTop;                 // position within the page
-  if (off < rem * 17) { view.scrollTop = 0; return; }         // near the top: show the page title again
+  const pend = pendingScroll(view, 'scrollTop'), base = view.scrollTop + pend;
+  const r = card ? { top: r0.top - pend, bottom: Math.max(r0.bottom, card.getBoundingClientRect().bottom) - pend } : { top: r0.top - pend, bottom: r0.bottom - pend };
+  const off = r.top - vr.top + base;                           // position within the page
+  if (off < rem * 17) { smoothTo(view, 'scrollTop', 0); return; }   // near the top: show the page title again
   const m = rem * 2.4;
-  if (r.top < vr.top + m) view.scrollTop -= vr.top + m - r.top;
-  else if (r.bottom > vr.bottom - m) view.scrollTop += r.bottom - (vr.bottom - m);
+  if (r.top < vr.top + m) smoothTo(view, 'scrollTop', base - (vr.top + m - r.top));
+  else if (r.bottom > vr.bottom - m) smoothTo(view, 'scrollTop', base + r.bottom - (vr.bottom - m));
 }
 function go(el) { el.focus({ preventScroll: true }); reveal(el); }
 function focusTabs() { const t = activeNav(focusables(document.body).filter(x => regionOf(x) === 'tabs')); if (t) go(t); }
