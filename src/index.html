@@ -68,14 +68,14 @@ svg.i{width:1.25rem;height:1.25rem;flex:none;display:block}
 .pill a,.pill button{display:flex;align-items:center;gap:.45rem;padding:.55rem 1.2rem;border-radius:2rem;font-size:1.02rem;font-weight:600;color:var(--fg);opacity:.74;white-space:nowrap;
   transition:background .15s ease,transform .15s ease,box-shadow .15s ease}
 .pill a.on{opacity:1;background:var(--sel)}
-.tv .pill{position:relative}
-.tv .pill a,.tv .pill button{position:relative;z-index:1}
+.realtv .pill{position:relative}
+.realtv .pill a,.realtv .pill button{position:relative;z-index:1}
 .pill .hl{display:none}
-.tv .pill .hl{display:block;position:absolute;left:0;top:0;border-radius:2rem;background:#fff;box-shadow:0 .5rem 1.4rem rgba(0,0,0,.3);opacity:0;pointer-events:none;z-index:0;
+.realtv .pill .hl{display:block;position:absolute;left:0;top:0;border-radius:2rem;background:#fff;box-shadow:0 .5rem 1.4rem rgba(0,0,0,.3);opacity:0;pointer-events:none;z-index:0;
   transition:transform .42s cubic-bezier(.34,1.4,.5,1),width .42s cubic-bezier(.34,1.4,.5,1),height .42s cubic-bezier(.34,1.4,.5,1),opacity .15s ease}
-.tv .pill .hl.snap{transition:opacity .15s ease}
-.tv .pill.hl-on .hl{opacity:1}
-.tv .pill.hl-on a:focus,.tv .pill.hl-on button:focus,.tv .pill.hl-on a:focus-visible,.tv .pill.hl-on button:focus-visible{background:transparent;box-shadow:none;transform:none;color:#111}
+.realtv .pill .hl.snap{transition:opacity .15s ease}
+.realtv .pill.hl-on .hl{opacity:1}
+.realtv .pill.hl-on a:focus,.realtv .pill.hl-on button:focus,.realtv .pill.hl-on a:focus-visible,.realtv .pill.hl-on button:focus-visible{background:transparent;box-shadow:none;transform:none;color:#111}
 .pill a:hover,.pill button:hover{opacity:1;background:var(--hover)}
 .pill svg.i{width:1.15rem;height:1.15rem;color:inherit}
 .pill .ico{padding:.55rem .8rem}
@@ -352,7 +352,7 @@ a.t:hover,a.s:hover{text-decoration:underline}
 
 /* ---------- now playing ---------- */
 .np{
-  position:fixed;inset:0;z-index:50;color:#fff;overflow:hidden;background:#111;
+  position:fixed;inset:0;z-index:50;color:#fff;overflow:hidden;overflow:clip;background:#111;   /* clip: the blurred backdrop sticks out by 12%, and with hidden a focused button could scroll the whole player up */
   transform:translateY(102%);visibility:hidden;transition:transform .38s cubic-bezier(.2,.8,.2,1),visibility 0s .38s;
 }
 .np.open{transform:none;visibility:visible;transition:transform .38s cubic-bezier(.2,.8,.2,1)}
@@ -2048,7 +2048,7 @@ function softBackdrop(url) {
   const nav = document.getElementById('nav'), hl = nav && nav.querySelector('.hl'); if (!hl) return;
   let shown = false;
   nav.addEventListener('focusin', e => {
-    const t = e.target.closest('a,button'); if (!t || !nav.contains(t) || !document.documentElement.classList.contains('tv')) return;
+    const t = e.target.closest('a,button'); if (!t || !nav.contains(t) || !document.documentElement.classList.contains('realtv')) return;
     const k = 1.07, w = t.offsetWidth * k, h = t.offsetHeight * k, x = t.offsetLeft - (w - t.offsetWidth) / 2, y = t.offsetTop - (h - t.offsetHeight) / 2;
     if (!shown) { hl.classList.add('snap'); }
     hl.style.width = w + 'px'; hl.style.height = h + 'px'; hl.style.transform = `translate(${x}px,${y}px)`;
