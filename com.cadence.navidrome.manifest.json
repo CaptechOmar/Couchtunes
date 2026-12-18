@@ -1,0 +1,15 @@
+{
+  "id": "com.cadence.navidrome",
+  "version": "2.16.11",
+  "type": "web",
+  "title": "Couchtunes Web Beta",
+  "appDescription": "An Apple Music-style player for your own Navidrome (or any Subsonic) server, made for the TV remote. Listen now, Library, Favorites and Search with an on-screen keyboard; Now Playing with an Up next queue and synced lyrics; internet radio; light and dark themes. This is the web version. Couchtunes Native in this list is a faster, lighter rewrite with the same look: install only one of them. Screenshots and more: https://github.com/CaptechOmar/Couchtunes",
+  "iconUri": "https://raw.githubusercontent.com/CaptechOmar/Couchtunes/hbc-beta/icon-v2.png",
+  "sourceUrl": "https://github.com/CaptechOmar/Couchtunes",
+  "rootRequired": false,
+  "ipkUrl": "https://github.com/CaptechOmar/Couchtunes/releases/download/v2.16.11-beta.1/com.cadence.navidrome_2.16.11_all.ipk",
+  "ipkHash": {
+    "sha256": "c6584d021c3449725e3097cbdbd148048719b5e67b5b9e21196fd744a0cd08f9"
+  },
+  "ipkSize": 2314046
+}
