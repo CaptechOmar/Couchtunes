@@ -47,18 +47,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
             make
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-SDL2
-            mingw-w64-x86_64-SDL2_image
-            mingw-w64-x86_64-SDL2_mixer
-            mingw-w64-x86_64-curl
-            mingw-w64-x86_64-freetype
-            mingw-w64-x86_64-harfbuzz
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-SDL2_image
+            mingw-w64-ucrt-x86_64-SDL2_mixer
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-harfbuzz
             zip
       - name: Build
         working-directory: native
@@ -71,7 +71,7 @@ jobs:
           mkdir -p "$D"
           cp native/build/couchtunes-native.exe "$D/Couchtunes-Native.exe"
           cp native/assets/*.ttf native/assets/icon.png native/assets/splash.png "$D/"
-          ldd native/build/couchtunes-native.exe | awk '/mingw64/ {print $3}' | sort -u | xargs -I{} cp {} "$D/"
+          ldd native/build/couchtunes-native.exe | awk '/ucrt64/ {print $3}' | sort -u | xargs -I{} cp {} "$D/"
           zip -r "Couchtunes-Native-$VER-windows-x64.zip" "$D"
           ls -la "$D"
       - uses: actions/upload-artifact@v4
