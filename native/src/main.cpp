@@ -58,6 +58,7 @@ static void setTheme(bool dark) {
 }
 static bool darkTheme = false;
 
+
 // ---------------------------------------------------------------- main-thread queue and workers
 
 static std::mutex pmMu; static std::vector<std::function<void()>> pmQ;
@@ -2391,8 +2392,95 @@ static void drawQuit(float dt) {
 
 // ---------------------------------------------------------------- shortcuts (TV remote): the Magic Remote picture and what each button does
 static std::string lastKeyDbg;
-static void keysCmd(Cmd c) { if (c == Cmd::Back || c == Cmd::Ok) keysOpen = false; else if (c == Cmd::Up) { perfShow = !perfShow; toast = perfShow ? "Performance overlay on" : "Performance overlay off"; toastUntil = SDL_GetTicks() + 1800; } }
+#ifndef COUCHTUNES_WEBOS
+// ---- computer version: the Shortcuts window with a Keyboard tab and a Controller tab (the layout follows the connected pad)
+static int padKind = 0;            // 0 none connected, 1 Xbox-style, 2 PlayStation
+static bool lastInputPad = false;  // the last input came from a controller
+static int keysTab = 0;            // 0 keyboard, 1 controller
+static bool keysWasOpen = false;
+static void keysDesktopCmd(Cmd c) {
+  if (c == Cmd::Back || c == Cmd::Ok) keysOpen = false;
+  else if (c == Cmd::Left || c == Cmd::Right) keysTab = c == Cmd::Left ? 0 : 1;
+}
+static void drawKeysDesktop(float dt) {
+  (void)dt; float e = anim("keysopen", keysOpen); if (e < 0.01f && !keysOpen) { keysWasOpen = false; return; }
+  if (keysOpen && !keysWasOpen) { keysTab = (padKind && lastInputPad) ? 1 : 0; keysWasOpen = true; }
+  if (keysOpen) hits.clear();
+  fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(128 * e));
+  const int pw = 1320, ph = 700, px = (W - pw) / 2, py = (H - ph) / 2 + (int)((1 - e) * 30); int a = (int)(255 * e);
+  shadowCss(px, py, pw, ph, pw, ph, 24, 64, (int)(115 * e));
+  rr(px, py, pw, ph, 18, darkTheme ? SDL_Color{28, 28, 30, 255} : SDL_Color{255, 255, 255, 255}, a);
+  addHit(px, py, pw, ph, [] {});
+  drawText(F(30, 2), "Shortcuts", px + 44, py + 40 + 31, TH.fg, 0, 0, a);
+  // tabs
+  { const char* names[2] = {"Keyboard", "Controller"}; int tw = 170, th = 48, tx = px + pw - 44 - 2 * tw - 10, ty = py + 34;
+    for (int i = 0; i < 2; i++) { bool on = keysTab == i; int x = tx + i * (tw + 10);
+      rr(x, ty, tw, th, 24, on ? TH.fg : TH.btn, on ? a : (int)(70 * e)); drawText(F(20, 2), names[i], x + tw / 2, ty + 32, on ? SDL_Color{darkTheme ? (Uint8)0 : (Uint8)255, darkTheme ? (Uint8)0 : (Uint8)255, darkTheme ? (Uint8)0 : (Uint8)255, 255} : TH.fg, 0, 1, a);
+      int ii = i; addHit(x, ty, tw, th, [ii] { keysTab = ii; }); } }
+  SDL_Color capBorder = darkTheme ? SDL_Color{84, 84, 88, 255} : SDL_Color{206, 206, 211, 255}, capFill = darkTheme ? SDL_Color{52, 52, 55, 255} : SDL_Color{244, 244, 246, 255};
+  // a key cap, returns the next x
+  auto cap = [&](int x, int y, const std::string& l) { Font* f = F(20, 2); int w = std::max(42, textW(f, l) + 26); rr(x, y, w, 42, 9, capBorder, a); rr(x + 1, y + 1, w - 2, 38, 8, capFill, a); drawText(f, l, x + w / 2, y + 28, TH.fg, 0, 1, a); return x + w + 8; };
+  auto word = [&](int x, int y, const std::string& l) { Font* f = F(17, 0); drawText(f, l, x + 2, y + 27, TH.fg2, 0, 0, a); return x + textW(f, l) + 12; };
+  auto head = [&](int x, int y, const char* t) { drawText(F(16, 2), t, x, y + 16, TH.fg2, 0, 0, a); };
+  const int top = py + 120, colW = (pw - 88 - 40) / 2, c1 = px + 44, c2 = c1 + colW + 40, rowH = 58;
+  if (keysTab == 0) {
+    int y = top; head(c1, y, "PLAYBACK"); y += 34;
+    struct R { std::vector<std::string> keys; std::string d; };
+    auto drawRows = [&](int x, int y0, const std::vector<R>& rows) { int yy = y0; for (auto& r : rows) { int cx = x; for (auto& k : r.keys) { if (k == "or" || k == "+") cx = word(cx, yy, k); else cx = cap(cx, yy, k); } drawText(F(20, 0), r.d, x + 290, yy + 29, TH.fg, colW - 290, 0, a); yy += rowH; } return yy; };
+    std::string sb = std::to_string(setSkipB), sf = std::to_string(setSkipF);
+    drawRows(c1, y, {{{"K", "or", "Ctrl", "+", "Space"}, "Play / pause"}, {{",", "or", "Ctrl", "+", "\xE2\x86\x90"}, "Previous song"}, {{".", "or", "Ctrl", "+", "\xE2\x86\x92"}, "Next song"}, {{"N", "or", "Ctrl", "+", "Enter"}, "Open Now Playing"}, {{"\xE2\x86\x90", "or", "\xE2\x86\x92"}, "On the seek bar: \xE2\x88\x92" + sb + " s / +" + sf + " s"}});
+    head(c2, top, "MOVE AROUND");
+    drawRows(c2, y, {{{"\xE2\x86\x91", "\xE2\x86\x93", "\xE2\x86\x90", "\xE2\x86\x92"}, "Move the focus"}, {{"Enter"}, "Choose"}, {{"Esc"}, "Go back, close a window"}, {{"F11"}, "Full screen"}, {{"?", "or", "F1"}, "Show this window"}});
+    drawText(F(18, 0), "The Ctrl shortcuts also work while you type in Search or on the sign-in page. Media keys on your keyboard work too.", px + 44, py + ph - 36 - 69 - 26, TH.fg2, pw - 88, 0, a);
+  } else {
+    bool ps = padKind == 2; int ox = px + 44, oy = top - 4;
+    // the pad picture
+    SDL_Color line = TH.fg3, body = darkTheme ? SDL_Color{42, 42, 44, 255} : SDL_Color{245, 245, 247, 255}, key = darkTheme ? SDL_Color{66, 66, 69, 255} : SDL_Color{233, 233, 236, 255};
+    rr(ox + 24, oy + 6, 90, 22, 11, line, a); rr(ox + 26, oy + 8, 86, 18, 9, key, a); rr(ox + 286, oy + 6, 90, 22, 11, line, a); rr(ox + 288, oy + 8, 86, 18, 9, key, a);
+    rr(ox, oy + 34, 400, 220, 100, line, a); rr(ox + 2, oy + 36, 396, 216, 98, body, a);
+    ringC(ox + 96, oy + (ps ? 170 : 110), 28, 3, key, line, a); ringC(ox + 96, oy + (ps ? 170 : 110), 11, 2, body, line, a);
+    ringC(ox + 232, oy + 170, 28, 3, key, line, a); ringC(ox + 232, oy + 170, 11, 2, body, line, a);
+    { int dx = ox + (ps ? 96 : 150), dy = oy + (ps ? 110 : 170); rr(dx - 8, dy - 26, 16, 52, 4, line, a); rr(dx - 26, dy - 8, 52, 16, 4, line, a); rr(dx - 6, dy - 24, 12, 48, 3, key, a); rr(dx - 24, dy - 6, 48, 12, 3, key, a); }
+    if (ps) { rr(ox + 150, oy + 62, 100, 48, 9, line, a); rr(ox + 152, oy + 64, 96, 44, 8, key, a); }
+    // face buttons
+    struct Fb { int dx, dy; SDL_Color c; const char* l; } fbs[4] = {{0, -26, {233, 180, 0, 255}, "Y"}, {-26, 0, {47, 111, 228, 255}, "X"}, {26, 0, {216, 58, 52, 255}, "B"}, {0, 26, {46, 164, 79, 255}, "A"}};
+    if (ps) { fbs[0].c = {63, 174, 133, 255}; fbs[1].c = {214, 110, 168, 255}; fbs[2].c = {225, 80, 80, 255}; fbs[3].c = {95, 140, 220, 255}; const char* g[4] = {"\xE2\x96\xB3", "\xE2\x96\xA1", "\xE2\x97\x8B", "\xC3\x97"}; for (int i = 0; i < 4; i++) fbs[i].l = g[i]; }
+    for (auto& f : fbs) { int cx = ox + 300 + f.dx, cy = oy + 100 + f.dy; rr(cx - 15, cy - 15, 30, 30, 15, f.c, a); drawText(F(16, 2), f.l, cx, cy + 6, {255, 255, 255, 255}, 0, 1, a); }
+    drawText(F(15, 2), padKind ? (ps ? "PlayStation controller" : "Xbox controller") : "No controller connected: showing the Xbox layout", ox + 200, oy + 290, TH.fg2, 0, 1, a);
+    // the rows
+    auto chip = [&](int x, int y, const std::string& l, int kind) {   // kind 0 wide label, 1 round colored face button
+      if (kind == 1) { int idx = l == "Y" ? 0 : l == "X" ? 1 : l == "B" ? 2 : l == "A" ? 3 : l == "\xE2\x96\xB3" ? 0 : l == "\xE2\x96\xA1" ? 1 : l == "\xE2\x97\x8B" ? 2 : 3; rr(x, y, 42, 42, 21, fbs[idx].c, a); drawText(F(18, 2), l, x + 21, y + 29, {255, 255, 255, 255}, 0, 1, a); return x + 42 + 8; }
+      return cap(x, y, l); };
+    auto row = [&](int x, int y, std::vector<std::pair<std::string, int>> ch, const std::string& d, int dx) { int cx = x; for (auto& c : ch) cx = chip(cx, y, c.first, c.second); drawText(F(20, 0), d, x + dx, y + 29, TH.fg, 0, 0, a); };
+    std::string sb = std::to_string(setSkipB), sf = std::to_string(setSkipF);
+    int gx = ox + 420, gy = top; int dx = 175; int y = gy;
+    std::string A = ps ? "\xC3\x97" : "A", B = ps ? "\xE2\x97\x8B" : "B", X = ps ? "\xE2\x96\xA1" : "X", Y = ps ? "\xE2\x96\xB3" : "Y";
+    row(gx, y, {{"D-pad", 0}, {"Stick", 0}}, "Move the focus", dx + 20); y += rowH;
+    row(gx, y, {{A, 1}}, "Choose", dx + 20); y += rowH;
+    row(gx, y, {{B, 1}}, "Go back, close a window", dx + 20); y += rowH;
+    row(gx, y, {{X, 1}}, "Play / pause", dx + 20); y += rowH;
+    row(gx, y, {{Y, 1}, {ps ? "Options" : "Start", 0}}, "Open Now Playing", dx + 20);
+    int g2 = gx + 490; y = gy;
+    row(g2, y, {{ps ? "L1" : "LB", 0}}, "Previous song", 95); y += rowH;
+    row(g2, y, {{ps ? "R1" : "RB", 0}}, "Next song", 95); y += rowH;
+    row(g2, y, {{ps ? "L2" : "LT", 0}}, "Skip back " + sb + " s", 95); y += rowH;
+    row(g2, y, {{ps ? "R2" : "RT", 0}}, "Skip forward " + sf + " s", 95); y += rowH;
+    row(g2, y, {{"Stick click", 0}}, "Play / pause", 150);
+    drawText(F(18, 0), std::string("On the Search page and the sign-in keyboard ") + (ps ? "\xE2\x96\xA1" : "X") + " deletes a letter, " + (ps ? "\xE2\x96\xB3" : "Y") + " switches capitals and " + (ps ? "Share" : "Select") + " types a space.", px + 44, py + ph - 36 - 69 - 26, TH.fg2, pw - 88, 0, a);
+  }
+  modalBtn(px + 44, py + ph - 36 - 69, pw - 88, 69, "Done", keysOpen, "keysdone", e);
+  addHit(px + 44, py + ph - 36 - 69, pw - 88, 69, [] { keysOpen = false; });
+}
+#endif
+static void keysCmd(Cmd c) {
+#ifndef COUCHTUNES_WEBOS
+  keysDesktopCmd(c); return;
+#endif
+  if (c == Cmd::Back || c == Cmd::Ok) keysOpen = false; else if (c == Cmd::Up) { perfShow = !perfShow; toast = perfShow ? "Performance overlay on" : "Performance overlay off"; toastUntil = SDL_GetTicks() + 1800; } }
 static void drawKeys(float dt) {
+#ifndef COUCHTUNES_WEBOS
+  drawKeysDesktop(dt); return;
+#endif
   (void)dt; float e = anim("keysopen", keysOpen); if (e < 0.01f && !keysOpen) return;
   if (keysOpen) hits.clear();
   fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(128 * e));
@@ -2533,6 +2621,56 @@ static void doCmd(Cmd c) {
   if (tab == T_LISTEN) listenCmd(c); else if (tab == T_FAV) favCmd(c); else if (tab == T_SEARCH) searchCmd(c); else libCmd(lib, c);
 }
 
+#ifndef COUCHTUNES_WEBOS
+// ---- controllers (computer version): the same buttons as the web version's pad support
+static std::vector<SDL_GameController*> gPads;
+static void padsRefresh() {
+  for (auto* c : gPads) SDL_GameControllerClose(c);
+  gPads.clear(); padKind = 0;
+  for (int i = 0; i < SDL_NumJoysticks(); i++) if (SDL_IsGameController(i)) if (SDL_GameController* c = SDL_GameControllerOpen(i)) {
+    gPads.push_back(c);
+    SDL_GameControllerType t = SDL_GameControllerGetType(c);
+    int k = (t == SDL_CONTROLLER_TYPE_PS3 || t == SDL_CONTROLLER_TYPE_PS4 || t == SDL_CONTROLLER_TYPE_PS5) ? 2 : 1;
+    if (!padKind || k == 2) padKind = k;
+  }
+}
+static bool padPoll(SDL_Window* win) {   // returns true while any button is held (so the idle throttle stays off)
+  static std::map<std::string, Uint32> held;
+  bool focus = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0, any = false;
+  auto btn = [&](SDL_GameControllerButton b) { for (auto* c : gPads) if (SDL_GameControllerGetButton(c, b)) return true; return false; };
+  auto axis = [&](SDL_GameControllerAxis x) { int m = 0; for (auto* c : gPads) { int v = SDL_GameControllerGetAxis(c, x); if (std::abs(v) > std::abs(m)) m = v; } return m; };
+  Uint32 now = SDL_GetTicks();
+  auto pulse = [&](const char* name, bool down, bool repeat, const std::function<void()>& fn) {
+    if (down) any = true;
+    if (!focus) { if (down) held[name] = 0xFFFFFFFFu; else held.erase(name); return; }   // a window that is not in front ignores the pad
+    if (!down) { held.erase(name); return; }
+    auto it = held.find(name);
+    if (it == held.end()) { held[name] = now + 380; lastInputPad = true; fn(); }
+    else if (repeat && it->second != 0xFFFFFFFFu && now >= it->second) { it->second = now + 110; fn(); }
+  };
+  int ax = axis(SDL_CONTROLLER_AXIS_LEFTX), ay = axis(SDL_CONTROLLER_AXIS_LEFTY);
+  bool lt = axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 12000, rt = axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 12000;
+  auto cmd = [](Cmd c) { return [c] { hits.clear(); doCmd(c); }; };
+  bool kbCtx = loginOpen || (!settingsOpen && !keysOpen && !quitOpen && tab == T_SEARCH && pages.empty() && !npOpen && !inNav);
+  pulse("left", btn(SDL_CONTROLLER_BUTTON_DPAD_LEFT) || ax < -19000, true, cmd(Cmd::Left));
+  pulse("right", btn(SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || ax > 19000, true, cmd(Cmd::Right));
+  pulse("up", btn(SDL_CONTROLLER_BUTTON_DPAD_UP) || ay < -19000, true, cmd(Cmd::Up));
+  pulse("down", btn(SDL_CONTROLLER_BUTTON_DPAD_DOWN) || ay > 19000, true, cmd(Cmd::Down));
+  pulse("a", btn(SDL_CONTROLLER_BUTTON_A), false, cmd(Cmd::Ok));
+  pulse("b", btn(SDL_CONTROLLER_BUTTON_B), false, cmd(Cmd::Back));
+  pulse("x", btn(SDL_CONTROLLER_BUTTON_X), kbCtx, [&] { if (kbCtx && kbTgt) { if (!lBusy) sqBack(); } else { hits.clear(); doCmd(Cmd::PlayPause); } });
+  pulse("y", btn(SDL_CONTROLLER_BUTTON_Y), false, [&] { if (kbCtx) skCaps = !skCaps; else { hits.clear(); doCmd(Cmd::Red); } });
+  pulse("start", btn(SDL_CONTROLLER_BUTTON_START), false, cmd(Cmd::Red));
+  pulse("stick", btn(SDL_CONTROLLER_BUTTON_LEFTSTICK) || btn(SDL_CONTROLLER_BUTTON_RIGHTSTICK), false, cmd(Cmd::PlayPause));
+  pulse("select", btn(SDL_CONTROLLER_BUTTON_BACK), kbCtx, [&] { if (kbCtx && kbTgt) { std::string& T = *kbTgt; if (!T.empty() && T.back() != ' ') { T += ' '; typed(); } } });
+  pulse("lb", btn(SDL_CONTROLLER_BUTTON_LEFTSHOULDER), false, cmd(Cmd::Prev));
+  pulse("rb", btn(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER), false, cmd(Cmd::Next));
+  pulse("lt", lt, true, [] { player.seekBy(-setSkipB); });
+  pulse("rt", rt, true, [] { player.seekBy(setSkipF); });
+  return any;
+}
+#endif
+
 // ---------------------------------------------------------------- main
 
 static bool savePng(const char* path) {
@@ -2566,6 +2704,10 @@ int main(int argc, char** argv) {
   }
   SDL_setenv("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true", 1);   // ask webOS to deliver the Back key to the app
   curl_global_init(CURL_GLOBAL_DEFAULT);
+  #ifndef COUCHTUNES_WEBOS
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  SDL_Init(SDL_INIT_GAMECONTROLLER);
+#endif
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
   IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG | IMG_INIT_WEBP);
   if (!ftInit()) { fprintf(stderr, "FreeType init failed\n"); return 1; }
@@ -2580,13 +2722,14 @@ int main(int argc, char** argv) {
     if (SDL_GetDesktopDisplayMode(0, &m) == 0 && m.w > 0) { w = m.w; h = m.h; }
     win = SDL_CreateWindow("Couchtunes", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, w, h, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI);
 #else
-    // on a computer it is a normal resizable window (F11 or Alt+Enter toggles full screen; --fullscreen starts that way)
-    bool fs = false; for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--fullscreen")) fs = true;
-    win = SDL_CreateWindow("Couchtunes", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
+    // on a computer it opens full screen without a title bar, like the Electron app; F11 switches to a window and back (--windowed starts in one)
+    bool windowed = false; for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--windowed")) windowed = true;
+    win = SDL_CreateWindow("Couchtunes", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1600, 900, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
 #endif
   }
   if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
 #ifndef COUCHTUNES_WEBOS
+  padsRefresh();
   for (const char* b : std::initializer_list<const char*>{SDL_GetBasePath(), "assets/", "native/assets/"}) { if (!b) continue; if (SDL_Surface* ic = IMG_Load((std::string(b) + "icon.png").c_str())) { SDL_SetWindowIcon(win, ic); SDL_FreeSurface(ic); break; } }
 #endif
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
@@ -2623,10 +2766,14 @@ int main(int argc, char** argv) {
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEWHEEL || e.type == SDL_TEXTINPUT || e.type == SDL_QUIT || e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_JOYBUTTONDOWN || e.type == SDL_CONTROLLERAXISMOTION
           || (e.type == SDL_MOUSEMOTION && (e.motion.xrel || e.motion.yrel))) lastInT = SDL_GetTicks();   // only real input wakes the screen; the TV's housekeeping events must not
+#ifndef COUCHTUNES_WEBOS
+      if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) padsRefresh();
+      if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN) lastInputPad = false;
+#endif
       if (e.type == SDL_QUIT) { if (quitOpen) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
       else if (e.type == SDL_KEYDOWN) {
 #ifndef COUCHTUNES_WEBOS
-        if (e.key.keysym.sym == SDLK_F11 || (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT))) { SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP); continue; }
+        if (e.key.keysym.sym == SDLK_F11 || (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT))) { bool wasFs = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0; SDL_SetWindowFullscreen(win, wasFs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP); if (wasFs) { SDL_SetWindowSize(win, 1600, 900); SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED); } continue; }
 #endif
 #ifndef COUCHTUNES_WEBOS
         {   // computer keyboard: typing into the login form and the search box, plus shortcuts
@@ -2638,6 +2785,7 @@ int main(int argc, char** argv) {
             if (ks == SDLK_SPACE) continue;   // the text-input event types the space
           }
           bool searchTyping = !loginOpen && !settingsOpen && !keysOpen && !quitOpen && tab == T_SEARCH && pages.empty() && !npOpen && !inNav;
+          if (keysOpen && ks == SDLK_TAB) { keysTab = !keysTab; continue; }
           if (searchTyping && ks == SDLK_SPACE) continue;   // the text-input event types the space
           // the same shortcuts as the web version: Ctrl+Space, Ctrl+Left / Right and Ctrl+Enter work everywhere, even while typing
           if (ctrl && !shift && !quitOpen && !(e.key.keysym.mod & KMOD_ALT)) {
@@ -2682,8 +2830,12 @@ int main(int argc, char** argv) {
       else if (s.rfind("TAB", 0) == 0) { pages.clear(); setTab(atoi(s.c_str() + 3)); navSel = tab; inNav = false; }
       else if (s == "NAV") inNav = true;
       else if (s == "WAIT") SDL_Delay(getenv("WAITMS") ? atoi(getenv("WAITMS")) : 150);
+      else if (s == "KEYS") { keysOpen = true; } else if (s == "KEYTAB") { keysTab = 1; padKind = padKind ? padKind : 2; }
       else if (s == "DARK") { darkTheme = !darkTheme; setTheme(darkTheme); makeBackground(); }
     }
+#ifndef COUCHTUNES_WEBOS
+    if (padPoll(win)) lastInT = SDL_GetTicks();
+#endif
     Uint32 now = SDL_GetTicks(); float dt = (now - last) / 1000.0f; last = now; if (dt > 0.1f) dt = 0.1f;
     fpsN++; if (now - fpsT >= 1000) { fps = fpsN; fpsN = 0; fpsT = now; }
     gdt = dt; textBudget = 3; pumpMain(); pumpCovers(); player.update();
