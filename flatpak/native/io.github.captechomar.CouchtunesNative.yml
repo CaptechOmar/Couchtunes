@@ -1,0 +1,54 @@
+# Flatpak manifest for the native (C++/SDL2) Couchtunes. Built from source in CI; SDL2, SDL2_image and SDL2_mixer are built here
+# (SDL2_mixer decodes MP3, FLAC and Ogg with its own built-in decoders), freetype, harfbuzz and curl come from the runtime.
+app-id: io.github.captechomar.CouchtunesNative
+runtime: org.freedesktop.Platform
+runtime-version: "24.08"
+sdk: org.freedesktop.Sdk
+command: couchtunes-native
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --device=all
+
+modules:
+  - name: SDL2
+    buildsystem: cmake-ninja
+    config-opts: [-DCMAKE_BUILD_TYPE=Release, -DSDL_STATIC=OFF, -DSDL_TESTS=OFF]
+    cleanup: [/bin, /share/aclocal]
+    sources:
+      - type: archive
+        url: https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
+        sha256: 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+
+  - name: SDL2_image
+    buildsystem: cmake-ninja
+    config-opts: [-DCMAKE_BUILD_TYPE=Release, -DBUILD_SHARED_LIBS=ON, -DSDL2IMAGE_SAMPLES=OFF, -DSDL2IMAGE_DEPS_SHARED=OFF, -DSDL2IMAGE_AVIF=OFF, -DSDL2IMAGE_JXL=OFF, -DSDL2IMAGE_TIF=OFF, -DSDL2IMAGE_WEBP=OFF]
+    sources:
+      - type: archive
+        url: https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.8/SDL2_image-2.8.8.tar.gz
+        sha256: 2213b56fdaff2220d0e38c8e420cbe1a83c87374190cba8c70af2156097ce30a
+
+  - name: SDL2_mixer
+    buildsystem: cmake-ninja
+    config-opts: [-DCMAKE_BUILD_TYPE=Release, -DBUILD_SHARED_LIBS=ON, -DSDL2MIXER_SAMPLES=OFF, -DSDL2MIXER_DEPS_SHARED=OFF, -DSDL2MIXER_MIDI=OFF, -DSDL2MIXER_MOD=OFF, -DSDL2MIXER_OPUS=OFF, -DSDL2MIXER_FLAC=ON, -DSDL2MIXER_MP3=ON, -DSDL2MIXER_VORBIS=STB, -DSDL2MIXER_WAVPACK=OFF, -DSDL2MIXER_GME=OFF]
+    sources:
+      - type: archive
+        url: https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz
+        sha256: cb760211b056bfe44f4a1e180cc7cb201137e4d1572f2002cc1be728efd22660
+
+  - name: couchtunes-native
+    buildsystem: simple
+    build-commands:
+      - make -C native OUT=build
+      - install -Dm755 native/build/couchtunes-native /app/bin/couchtunes-native
+      - install -Dm644 native/assets/Inter-Regular.ttf native/assets/Inter-SemiBold.ttf native/assets/Inter-Bold.ttf native/assets/PlaypenSansArabic.ttf native/assets/splash.png native/assets/icon.png -t /app/bin
+      - install -Dm644 flatpak/native/io.github.captechomar.CouchtunesNative.desktop /app/share/applications/io.github.captechomar.CouchtunesNative.desktop
+      - install -Dm644 flatpak/native/io.github.captechomar.CouchtunesNative.metainfo.xml /app/share/metainfo/io.github.captechomar.CouchtunesNative.metainfo.xml
+      - install -Dm644 flatpak/native/icon-130.png /app/share/icons/hicolor/128x128/apps/io.github.captechomar.CouchtunesNative.png
+    sources:
+      - type: dir
+        path: ../..

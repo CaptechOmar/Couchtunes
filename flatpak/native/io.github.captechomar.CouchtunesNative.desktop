@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Couchtunes Native
+Comment=Light, fast music player for Navidrome and Subsonic servers
+Exec=couchtunes-native
+Icon=io.github.captechomar.CouchtunesNative
+Categories=AudioVideo;Audio;Player;

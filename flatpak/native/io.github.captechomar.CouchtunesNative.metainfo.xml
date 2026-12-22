@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.captechomar.CouchtunesNative</id>
+  <name>Couchtunes Native</name>
+  <summary>Light, fast music player for Navidrome and Subsonic servers</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description><p>The native C++ build of Couchtunes: an Apple Music-style player for your own Navidrome or Subsonic server, with no browser engine inside.</p></description>
+  <launchable type="desktop-id">io.github.captechomar.CouchtunesNative.desktop</launchable>
+  <url type="homepage">https://github.com/CaptechOmar/Couchtunes</url>
+  <content_rating type="oars-1.1"/>
+</component>

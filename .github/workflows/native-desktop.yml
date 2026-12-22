@@ -76,3 +76,52 @@ jobs:
           ls -la "$D"
       - uses: actions/upload-artifact@v4
         with: { name: native-windows, path: 'Couchtunes-Native-*-windows-x64.zip' }
+
+  native-appimage:
+    runs-on: ubuntu-22.04      # an older glibc, so the AppImage runs on more systems
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools and libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++ make pkg-config libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libcurl4-openssl-dev libfreetype-dev libharfbuzz-dev
+      - name: Build
+        working-directory: native
+        run: make
+      - name: Packaging tools (pinned releases)
+        run: |
+          set -e
+          curl -fsSL --retry 5 -o linuxdeploy "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20250213-2/linuxdeploy-x86_64.AppImage"
+          curl -fsSL --retry 5 -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage"
+          chmod +x linuxdeploy appimagetool
+      - name: Make the AppImage
+        run: |
+          set -e
+          export APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64
+          VER="${GITHUB_REF_NAME:-dev}"
+          mkdir -p AppDir/usr/bin
+          cp native/build/couchtunes-native AppDir/usr/bin/
+          cp native/assets/*.ttf native/assets/icon.png native/assets/splash.png AppDir/usr/bin/
+          cp flatpak/native/io.github.captechomar.CouchtunesNative.desktop couchtunes-native.desktop
+          sed -i 's/^Icon=.*/Icon=couchtunes-native/' couchtunes-native.desktop
+          cp native/pkg/largeIcon.png couchtunes-native.png
+          ./linuxdeploy --appdir AppDir -e AppDir/usr/bin/couchtunes-native -d couchtunes-native.desktop -i couchtunes-native.png
+          ./appimagetool AppDir "Couchtunes-Native-$VER-linux-x86_64.AppImage"
+          ls -la *.AppImage
+      - uses: actions/upload-artifact@v4
+        with: { name: native-appimage, path: 'Couchtunes-Native-*-linux-x86_64.AppImage' }
+
+  native-flatpak:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: Couchtunes-Native.flatpak
+          manifest-path: flatpak/native/io.github.captechomar.CouchtunesNative.yml
+          cache-key: flatpak-native-${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        with: { name: native-flatpak, path: Couchtunes-Native.flatpak }

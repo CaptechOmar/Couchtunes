@@ -2433,7 +2433,11 @@ static void drawKeys(float dt) {
     drawText(F(20, 0), k.d, x + 11, y + 30, TH.fg, 0, 0, a); y += 46 + 7;
   }
   int ny = py + ph - 36 - 69 - 26;
+#ifndef COUCHTUNES_WEBOS
+  drawText(F(18, 0), "Keyboard: arrows move, Enter chooses, Esc goes back, Space plays or pauses, N / P next and previous song, Tab or L opens Now Playing, / or Ctrl+F searches, F11 full screen, F1 or ? this window, Ctrl+Q quits. In the login form and in search just type; Tab switches field.", px + 44, ny - 6, TH.fg2, pw - 88, 0, a);
+#else
   drawText(F(18, 0), "The colored buttons work on every page. Press Up here to show or hide a performance readout. If a button does nothing, check what the TV reports for it: " + (lastKeyDbg.empty() ? std::string("press it now") : lastKeyDbg), px + 44, ny - 6, TH.fg2, pw - 88, 0, a);
+#endif
   modalBtn(px + 44, py + ph - 36 - 69, pw - 88, 69, "Done", keysOpen, "keysdone", e);
   addHit(px + 44, py + ph - 36 - 69, pw - 88, 69, [] {});
 }
@@ -2624,10 +2628,33 @@ int main(int argc, char** argv) {
 #ifndef COUCHTUNES_WEBOS
         if (e.key.keysym.sym == SDLK_F11 || (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT))) { SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP); continue; }
 #endif
+#ifndef COUCHTUNES_WEBOS
+        {   // computer keyboard: typing into the login form and the search box, plus shortcuts
+          SDL_Keycode ks = e.key.keysym.sym; bool ctrl = e.key.keysym.mod & KMOD_CTRL, shift = e.key.keysym.mod & KMOD_SHIFT;
+          if (loginOpen && !lBusy) {
+            if (ks == SDLK_BACKSPACE) { std::string& T = lf[lfSel]; while (!T.empty() && (T.back() & 0xC0) == 0x80) T.pop_back(); if (!T.empty()) T.pop_back(); continue; }
+            if (ks == SDLK_TAB) { lfSel = (lfSel + (shift ? 2 : 1)) % 3; lRow = lfSel; kbTgt = &lf[lfSel]; continue; }
+            if (ks == SDLK_RETURN || ks == SDLK_KP_ENTER) { if (lfSel < 2 && lRow <= 2) { lfSel++; lRow = lfSel; kbTgt = &lf[lfSel]; } else loginTry(); continue; }
+            if (ks == SDLK_SPACE) continue;   // the text-input event types the space
+          }
+          bool searchTyping = !loginOpen && !settingsOpen && !keysOpen && !quitOpen && tab == T_SEARCH && pages.empty() && !npOpen && !inNav;
+          if (searchTyping && (ks == SDLK_SPACE)) continue;
+          bool free = !loginOpen && !searchTyping && !settingsOpen && !quitOpen;
+          if (ks == SDLK_F1 || (free && ks == SDLK_SLASH && shift)) { keysOpen = !keysOpen; continue; }
+          if (!loginOpen && !quitOpen && (ks == SDLK_F5 || (ctrl && ks == SDLK_f) || (free && ks == SDLK_SLASH && !shift))) { if (ks != SDLK_F5) { settingsOpen = false; keysOpen = false; npOpen = false; pages.clear(); inNav = false; setTab(T_SEARCH); } continue; }
+          if (ctrl && ks == SDLK_q) { quitReq = true; continue; }
+          if (free && !ctrl) {
+            if (ks == SDLK_n) { hits.clear(); doCmd(Cmd::Next); continue; }
+            if (ks == SDLK_p) { hits.clear(); doCmd(Cmd::Prev); continue; }
+            if (ks == SDLK_TAB || ks == SDLK_l) { hits.clear(); doCmd(Cmd::Red); continue; }
+          }
+        }
+#endif
         if (e.key.keysym.sym == SDLK_BACKSPACE && tab == T_SEARCH && pages.empty() && !npOpen) { sqBack(); continue; }
         Cmd c = cmdOf(e.key.keysym); if (keysOpen) lastKeyDbg = lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode);
         { hits.clear(); if (c == Cmd::None) { if (getenv("COUCHTUNES_DEBUG")) say("Unmapped key: " + lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode)); continue; } doCmd(c); }
-      } else if (e.type == SDL_TEXTINPUT && tab == T_SEARCH && pages.empty() && !npOpen) { sq += e.text.text; typed(); sRow = 0;
+      } else if (e.type == SDL_TEXTINPUT && loginOpen && !lBusy) { std::string& T = lf[lfSel]; if (T.size() < 200) T += e.text.text; if (lRow == 3 || lRow == 4) lRow = lfSel;
+      } else if (e.type == SDL_TEXTINPUT && !loginOpen && !settingsOpen && !keysOpen && !quitOpen && tab == T_SEARCH && pages.empty() && !npOpen) { sq += e.text.text; typed(); sRow = 0;
       } else if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) {
         int ww = W, wh = H; SDL_GetWindowSize(win, &ww, &wh); if (ww < 1) ww = W; if (wh < 1) wh = H;
         float lx = (e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x) * (float)W / ww, ly = (e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y) * (float)H / wh;

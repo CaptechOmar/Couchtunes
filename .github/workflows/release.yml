@@ -93,7 +93,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: '{webos,linux,windows,flatpak,native-ipk,native-linux,native-windows}'
+          pattern: '{webos,linux,windows,flatpak,native-ipk,native-linux,native-windows,native-appimage,native-flatpak}'
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
