@@ -2434,7 +2434,7 @@ static void drawKeys(float dt) {
   }
   int ny = py + ph - 36 - 69 - 26;
 #ifndef COUCHTUNES_WEBOS
-  drawText(F(18, 0), "Keyboard: arrows move, Enter chooses, Esc goes back, Space plays or pauses, N / P next and previous song, Tab or L opens Now Playing, / or Ctrl+F searches, F11 full screen, F1 or ? this window, Ctrl+Q quits. In the login form and in search just type; Tab switches field.", px + 44, ny - 6, TH.fg2, pw - 88, 0, a);
+  drawText(F(18, 0), "Keyboard: K or Ctrl+Space play / pause, , or Ctrl+Left previous song, . or Ctrl+Right next song, N or Ctrl+Enter Now Playing, Left / Right on the seek bar skip, arrows move, Enter chooses, Esc goes back, F11 full screen, ? or F1 this window. The Ctrl shortcuts also work while you type. Media keys work too.", px + 44, ny - 6, TH.fg2, pw - 88, 0, a);
 #else
   drawText(F(18, 0), "The colored buttons work on every page. Press Up here to show or hide a performance readout. If a button does nothing, check what the TV reports for it: " + (lastKeyDbg.empty() ? std::string("press it now") : lastKeyDbg), px + 44, ny - 6, TH.fg2, pw - 88, 0, a);
 #endif
@@ -2638,15 +2638,21 @@ int main(int argc, char** argv) {
             if (ks == SDLK_SPACE) continue;   // the text-input event types the space
           }
           bool searchTyping = !loginOpen && !settingsOpen && !keysOpen && !quitOpen && tab == T_SEARCH && pages.empty() && !npOpen && !inNav;
-          if (searchTyping && (ks == SDLK_SPACE)) continue;
-          bool free = !loginOpen && !searchTyping && !settingsOpen && !quitOpen;
-          if (ks == SDLK_F1 || (free && ks == SDLK_SLASH && shift)) { keysOpen = !keysOpen; continue; }
-          if (!loginOpen && !quitOpen && (ks == SDLK_F5 || (ctrl && ks == SDLK_f) || (free && ks == SDLK_SLASH && !shift))) { if (ks != SDLK_F5) { settingsOpen = false; keysOpen = false; npOpen = false; pages.clear(); inNav = false; setTab(T_SEARCH); } continue; }
-          if (ctrl && ks == SDLK_q) { quitReq = true; continue; }
-          if (free && !ctrl) {
-            if (ks == SDLK_n) { hits.clear(); doCmd(Cmd::Next); continue; }
-            if (ks == SDLK_p) { hits.clear(); doCmd(Cmd::Prev); continue; }
-            if (ks == SDLK_TAB || ks == SDLK_l) { hits.clear(); doCmd(Cmd::Red); continue; }
+          if (searchTyping && ks == SDLK_SPACE) continue;   // the text-input event types the space
+          // the same shortcuts as the web version: Ctrl+Space, Ctrl+Left / Right and Ctrl+Enter work everywhere, even while typing
+          if (ctrl && !shift && !quitOpen && !(e.key.keysym.mod & KMOD_ALT)) {
+            Cmd cc = ks == SDLK_SPACE ? Cmd::PlayPause : ks == SDLK_LEFT ? Cmd::Prev : ks == SDLK_RIGHT ? Cmd::Next : (ks == SDLK_RETURN || ks == SDLK_KP_ENTER) ? Cmd::Red : Cmd::None;
+            if (cc != Cmd::None) { hits.clear(); if (cc == Cmd::Red && (keysOpen || loginOpen || settingsOpen)) continue; doCmd(cc); continue; }
+          }
+          // ? or F1 shows the shortcuts (not while typing)
+          bool typingNow = loginOpen || searchTyping;
+          if ((ks == SDLK_F1 || (!typingNow && !settingsOpen && !quitOpen && (ks == SDLK_QUESTION || (ks == SDLK_SLASH && shift)))) && !quitOpen) { keysOpen = !keysOpen; continue; }
+          // single keys when nothing is being typed: K play / pause, N Now Playing, comma / period previous / next, Shift+Left / Right previous / next
+          if (!typingNow && !ctrl && !quitOpen && !keysOpen && !loginOpen) {
+            if (!shift) {
+              Cmd cc = ks == SDLK_k ? Cmd::PlayPause : ks == SDLK_n ? Cmd::Red : ks == SDLK_COMMA ? Cmd::Prev : ks == SDLK_PERIOD ? Cmd::Next : Cmd::None;
+              if (cc != Cmd::None) { hits.clear(); if (cc == Cmd::Red && settingsOpen) continue; doCmd(cc); continue; }
+            } else if (ks == SDLK_RIGHT || ks == SDLK_LEFT) { hits.clear(); doCmd(ks == SDLK_RIGHT ? Cmd::Next : Cmd::Prev); continue; }
           }
         }
 #endif
