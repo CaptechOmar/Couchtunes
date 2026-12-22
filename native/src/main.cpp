@@ -2830,7 +2830,10 @@ int main(int argc, char** argv) {
       else if (s.rfind("TAB", 0) == 0) { pages.clear(); setTab(atoi(s.c_str() + 3)); navSel = tab; inNav = false; }
       else if (s == "NAV") inNav = true;
       else if (s == "WAIT") SDL_Delay(getenv("WAITMS") ? atoi(getenv("WAITMS")) : 150);
-      else if (s == "KEYS") { keysOpen = true; } else if (s == "KEYTAB") { keysTab = 1; padKind = padKind ? padKind : 2; }
+      else if (s == "KEYS") { keysOpen = true; }
+#ifndef COUCHTUNES_WEBOS
+      else if (s == "KEYTAB") { keysTab = 1; padKind = padKind ? padKind : 2; }
+#endif
       else if (s == "DARK") { darkTheme = !darkTheme; setTheme(darkTheme); makeBackground(); }
     }
 #ifndef COUCHTUNES_WEBOS
