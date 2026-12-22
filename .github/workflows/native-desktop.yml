@@ -84,7 +84,7 @@ jobs:
       - name: Build tools and libraries
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq g++ make pkg-config libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libcurl4-openssl-dev libfreetype-dev libharfbuzz-dev
+          sudo apt-get install -y -qq g++ make pkg-config libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libcurl4-openssl-dev libfreetype-dev libharfbuzz-dev desktop-file-utils
       - name: Build
         working-directory: native
         run: make
