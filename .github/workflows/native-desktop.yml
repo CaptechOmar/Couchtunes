@@ -104,7 +104,7 @@ jobs:
           cp native/assets/*.ttf native/assets/icon.png native/assets/splash.png AppDir/usr/bin/
           cp flatpak/native/io.github.captechomar.CouchtunesNative.desktop couchtunes-native.desktop
           sed -i 's/^Icon=.*/Icon=couchtunes-native/' couchtunes-native.desktop
-          cp native/pkg/largeIcon.png couchtunes-native.png
+          cp flatpak/native/icon-128.png couchtunes-native.png
           ./linuxdeploy --appdir AppDir -e AppDir/usr/bin/couchtunes-native -d couchtunes-native.desktop -i couchtunes-native.png
           ./appimagetool AppDir "Couchtunes-Native-$VER-linux-x86_64.AppImage"
           ls -la *.AppImage
