@@ -27,6 +27,7 @@
 #include "icons.h"
 #include "net.h"
 #include "radio.h"
+#include "flac.h"
 #include "shape.h"
 
 static const int W = 1920, H = 1080;
@@ -495,6 +496,7 @@ static int setQuality = 320, setSkipB = 10, setSkipF = 10;   // streaming bitrat
 struct Player {
   std::vector<Song> queue, orig; int idx = -1;
   Mix_Music* mus = nullptr; std::string data; RadioStream radio; bool radioOn = false;
+  FlacTrack flac; bool flacOn = false;   // FLAC is decoded here (see flac.h) because the TV's SDL_mixer cannot
   bool scrobbled = false;
   bool loading = false, playing = false, paused = false, shuffle = false; int repeat = 0;   // 0 off, 1 all, 2 one
   Uint32 startedAt = 0, pausedAt = 0, pausedTotal = 0;
@@ -507,7 +509,7 @@ struct Player {
     Uint32 now = paused ? pausedAt : SDL_GetTicks();
     return (now - startedAt - pausedTotal) / 1000.0;
   }
-  void stopMusic() { if (radioOn) { radio.stop(); radioOn = false; } if (mus) { Mix_HaltMusic(); Mix_FreeMusic(mus); mus = nullptr; } data.clear(); playing = paused = false; }
+  void stopMusic() { if (radioOn) { radio.stop(); radioOn = false; } if (flacOn) { flac.close(); flacOn = false; } if (mus) { Mix_HaltMusic(); Mix_FreeMusic(mus); mus = nullptr; } data.clear(); playing = paused = false; }
   void play(const std::vector<Song>& q, int i, bool shuf = false) {
     orig = q; queue = q; shuffle = false;
     if (shuf) { setShuffle(true, i); i = 0; }
@@ -567,6 +569,9 @@ struct Player {
     loading = false;
     if (!ok) { error = "Could not load the song (" + std::to_string(code) + ")"; return; }
     data = std::move(body);
+    if (FlacTrack::looksLikeFlac(data) && flac.open(data)) {
+      flacOn = true; playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; scrobbled = false; scrobble(id, false); return;
+    }
     mus = Mix_LoadMUS_RW(SDL_RWFromConstMem(data.data(), (int)data.size()), 0);
     if (!mus && !forceMp3) { data.clear(); start(i, true); return; }   // a format this TV cannot decode (FLAC, for example): ask the server for an MP3 instead
     if (!mus) error = std::string("Cannot play this format: ") + Mix_GetError();
@@ -582,7 +587,7 @@ struct Player {
     }
     if (playing && !paused && !radioOn && elapsed() > 2 && (preState == 0 || (idx + 1 < (int)queue.size() && preId != queue[idx + 1].id && repeat != 2))) preload();
     if (radioOn) { if (radio.failed) { radioOn = false; radio.stop(); playing = false; error = "Couldn't play this station. It may be offline."; } return; }
-    if (playing && !paused && !Mix_PlayingMusic()) {
+    if (playing && !paused && (flacOn ? flac.done.load() : !Mix_PlayingMusic())) {
       playing = false;
       if (repeat == 2) start(idx);
       else if (idx + 1 < (int)queue.size()) start(idx + 1);
@@ -593,16 +598,16 @@ struct Player {
   void toggle() {
     if (!playing) return;
     if (radioOn) { if (paused) { radio.resync = true; paused = false; radio.paused = false; } else { paused = true; radio.paused = true; } return; }
-    if (paused) { Mix_ResumeMusic(); pausedTotal += SDL_GetTicks() - pausedAt; paused = false; }
-    else { Mix_PauseMusic(); pausedAt = SDL_GetTicks(); paused = true; }
+    if (paused) { if (flacOn) flac.paused = false; else Mix_ResumeMusic(); pausedTotal += SDL_GetTicks() - pausedAt; paused = false; }
+    else { if (flacOn) flac.paused = true; else Mix_PauseMusic(); pausedAt = SDL_GetTicks(); paused = true; }
   }
   void clearQueue() { if (idx < 0 || idx >= (int)queue.size()) { queue.clear(); orig.clear(); idx = -1; return; } Song c = queue[idx]; queue = {c}; orig = queue; idx = 0; }
   void next() { if (cur() && cur()->radio) { start((idx + 1) % (int)queue.size()); return; } if (idx >= 0) start(idx + 1 < (int)queue.size() ? idx + 1 : (repeat == 1 ? 0 : -1)); }
   void prev() { if (cur() && cur()->radio) { start((idx + (int)queue.size() - 1) % (int)queue.size()); return; } if (idx >= 0) start(elapsed() > 4 ? idx : std::max(0, idx - 1)); }
   void seekBy(double d) {
-    if (!playing || !mus || radioOn) return;
+    if (!playing || (!mus && !flacOn) || radioOn) return;
     double pos = std::max(0.0, elapsed() + d); const Song* c = cur(); if (c && c->duration && pos > c->duration - 1) pos = c->duration - 1;
-    if (Mix_SetMusicPosition(pos) == 0) {
+    if (flacOn ? (flac.seek(pos), true) : Mix_SetMusicPosition(pos) == 0) {
       Uint32 now = SDL_GetTicks(); pausedTotal = 0; startedAt = now - (Uint32)(pos * 1000); pausedAt = now;
     }
   }
