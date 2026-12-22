@@ -48,7 +48,7 @@ modules:
     build-commands:
       - make -C native OUT=build
       - install -Dm755 native/build/couchtunes-native /app/bin/couchtunes-native
-      - install -Dm644 native/assets/Inter-Regular.ttf native/assets/Inter-SemiBold.ttf native/assets/Inter-Bold.ttf native/assets/PlaypenSansArabic.ttf native/assets/splash.png native/assets/icon.png -t /app/bin
+      - install -Dm644 native/assets/Inter-Regular.ttf native/assets/Inter-SemiBold.ttf native/assets/Inter-Bold.ttf native/assets/PlaypenSansArabic.ttf native/assets/*.png -t /app/bin
       - install -Dm644 flatpak/native/io.github.captechomar.CouchtunesNative.desktop /app/share/applications/io.github.captechomar.CouchtunesNative.desktop
       - install -Dm644 flatpak/native/io.github.captechomar.CouchtunesNative.metainfo.xml /app/share/metainfo/io.github.captechomar.CouchtunesNative.metainfo.xml
       - install -Dm644 flatpak/native/icon-128.png /app/share/icons/hicolor/128x128/apps/io.github.captechomar.CouchtunesNative.png

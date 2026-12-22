@@ -2402,74 +2402,79 @@ static void keysDesktopCmd(Cmd c) {
   if (c == Cmd::Back || c == Cmd::Ok) keysOpen = false;
   else if (c == Cmd::Left || c == Cmd::Right) keysTab = c == Cmd::Left ? 0 : 1;
 }
+static SDL_Texture* keyImg(const std::string& name) {   // pictures drawn by the web version's Shortcuts window, rendered to PNG files next to the fonts
+  static std::map<std::string, SDL_Texture*> cache; auto it = cache.find(name); if (it != cache.end()) return it->second;
+  SDL_Texture* t = IMG_LoadTexture(R, (fontDir + name).c_str()); if (t) SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND); cache[name] = t; return t;
+}
+static void keyImgDraw(const std::string& name, int x, int y, int w, int h, int a) { if (SDL_Texture* t = keyImg(name)) { SDL_SetTextureAlphaMod(t, a); SDL_Rect d{x, y, w, h}; SDL_RenderCopy(R, t, nullptr, &d); } }
 static void drawKeysDesktop(float dt) {
   (void)dt; float e = anim("keysopen", keysOpen); if (e < 0.01f && !keysOpen) { keysWasOpen = false; return; }
   if (keysOpen && !keysWasOpen) { keysTab = (padKind && lastInputPad) ? 1 : 0; keysWasOpen = true; }
   if (keysOpen) hits.clear();
-  fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(128 * e));
-  const int pw = 1320, ph = 700, px = (W - pw) / 2, py = (H - ph) / 2 + (int)((1 - e) * 30); int a = (int)(255 * e);
-  shadowCss(px, py, pw, ph, pw, ph, 24, 64, (int)(115 * e));
+  fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(115 * e));
+  // same size and spacing as the web version's window (1160 x 879, centred)
+  const int pw = 1160, ph = 879, px = (W - pw) / 2, py = (H - ph) / 2 + (int)((1 - e) * 30); int a = (int)(255 * e);
+  const int L = px + 44, R2 = px + 596;   // the two columns (424 and 976 on a 1920 wide screen)
+  shadowCss(px, py, pw, ph, pw, ph, 30, 80, (int)(115 * e));
   rr(px, py, pw, ph, 18, darkTheme ? SDL_Color{28, 28, 30, 255} : SDL_Color{255, 255, 255, 255}, a);
   addHit(px, py, pw, ph, [] {});
-  drawText(F(30, 2), "Shortcuts", px + 44, py + 40 + 31, TH.fg, 0, 0, a);
-  // tabs
-  { const char* names[2] = {"Keyboard", "Controller"}; int tw = 170, th = 48, tx = px + pw - 44 - 2 * tw - 10, ty = py + 34;
-    for (int i = 0; i < 2; i++) { bool on = keysTab == i; int x = tx + i * (tw + 10);
-      rr(x, ty, tw, th, 24, on ? TH.fg : TH.btn, on ? a : (int)(70 * e)); drawText(F(20, 2), names[i], x + tw / 2, ty + 32, on ? SDL_Color{darkTheme ? (Uint8)0 : (Uint8)255, darkTheme ? (Uint8)0 : (Uint8)255, darkTheme ? (Uint8)0 : (Uint8)255, 255} : TH.fg, 0, 1, a);
-      int ii = i; addHit(x, ty, tw, th, [ii] { keysTab = ii; }); } }
-  SDL_Color capBorder = darkTheme ? SDL_Color{84, 84, 88, 255} : SDL_Color{206, 206, 211, 255}, capFill = darkTheme ? SDL_Color{52, 52, 55, 255} : SDL_Color{244, 244, 246, 255};
-  // a key cap, returns the next x
-  auto cap = [&](int x, int y, const std::string& l) { Font* f = F(20, 2); int w = std::max(42, textW(f, l) + 26); rr(x, y, w, 42, 9, capBorder, a); rr(x + 1, y + 1, w - 2, 38, 8, capFill, a); drawText(f, l, x + w / 2, y + 28, TH.fg, 0, 1, a); return x + w + 8; };
-  auto word = [&](int x, int y, const std::string& l) { Font* f = F(17, 0); drawText(f, l, x + 2, y + 27, TH.fg2, 0, 0, a); return x + textW(f, l) + 12; };
-  auto head = [&](int x, int y, const char* t) { drawText(F(16, 2), t, x, y + 16, TH.fg2, 0, 0, a); };
-  const int top = py + 120, colW = (pw - 88 - 40) / 2, c1 = px + 44, c2 = c1 + colW + 40, rowH = 58;
+  drawText(F(30, 2), "Shortcuts", L, py + 71, TH.fg, 0, 0, a);
+  // tabs: the chosen one is the raised white card with a check mark, the other a flat grey one
+  { const char* names[2] = {"Keyboard", "Controller"}; int tx[2] = {L, L + 249}, tw[2] = {228, 225}, ty = py + 112, th = 66;
+    for (int i = 0; i < 2; i++) { bool on = keysTab == i; int x = tx[i], y = ty, w = tw[i], h = th;
+      if (on) { shadowCss(x - 4, y - 2, w + 8, h + 5, w + 8, h + 5, 10, 28, (int)(89 * e)); x -= 4; y -= 2; w += 8; h += 3; rr(x, y, w, h, 11, {255, 255, 255, 255}, a); }
+      else rr(x, y, w, h, 11, darkTheme ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(20 * e));
+      Font* f = F(22, 2); int lw = textW(f, names[i]), cw = on ? 36 : 0, sx = x + (w - lw - cw) / 2;
+      if (on) keyImgDraw("pad-check.png", sx, y + h / 2 - 12, 24, 24, a);
+      drawText(f, names[i], sx + cw, y + h / 2 + 8, on ? SDL_Color{17, 17, 17, 255} : TH.fg, 0, 0, a);
+      int ii = i; addHit(tx[i], ty, tw[i], th, [ii] { keysTab = ii; }); } }
+  SDL_Color capFill = darkTheme ? SDL_Color{58, 58, 61, 255} : SDL_Color{245, 245, 247, 255}, capEdge = darkTheme ? SDL_Color{0, 0, 0, 255} : SDL_Color{0, 0, 0, 255};
+  int capEdgeA = darkTheme ? 120 : 14;
+  auto cap = [&](int x, int y, const std::string& l) { Font* f = F(20, 0); int w = std::max(40, textW(f, l) + 20); rr(x, y + 1, w, 40, 9, capEdge, capEdgeA * a / 255); rr(x, y, w, 40, 9, capFill, a); drawText(f, l, x + w / 2, y + 27, TH.fg, 0, 1, a); return x + w + 6; };
+  auto small = [&](int x, int y, const std::string& l) { Font* f = F(16, 0); drawText(f, l, x, y + 26, TH.fg3.a ? SDL_Color{161, 161, 166, 255} : TH.fg3, 0, 0, a); return x + textW(f, l) + 6; };
+  auto head = [&](int x, int y, const char* t) { drawText(F(16, 2), t, x, y + 16, SDL_Color{110, 110, 115, 255}, 0, 0, a); };
+  auto segs = [&](int x, int y, const std::vector<std::pair<std::string, bool>>& parts) { int cx = x; for (auto& p2 : parts) { Font* f = F(20, p2.second ? 2 : 0); drawText(f, p2.first, cx, y, TH.fg, 0, 0, a); cx += textW(f, "x" + p2.first + "x") - textW(f, "xx"); } };
+  auto note = [&](const std::string& t, int y) { auto ls = wrapText(F(21, 0), t, 1071, 3); int yy = y; for (auto& l : ls) { drawText(F(21, 0), l, L, yy, SDL_Color{110, 110, 115, 255}, 0, 0, a); yy += 29; } };
+  std::string sb = std::to_string(setSkipB), sf = std::to_string(setSkipF);
   if (keysTab == 0) {
-    int y = top; head(c1, y, "PLAYBACK"); y += 34;
-    struct R { std::vector<std::string> keys; std::string d; };
-    auto drawRows = [&](int x, int y0, const std::vector<R>& rows) { int yy = y0; for (auto& r : rows) { int cx = x; for (auto& k : r.keys) { if (k == "or" || k == "+") cx = word(cx, yy, k); else cx = cap(cx, yy, k); } drawText(F(20, 0), r.d, x + 290, yy + 29, TH.fg, colW - 290, 0, a); yy += rowH; } return yy; };
-    std::string sb = std::to_string(setSkipB), sf = std::to_string(setSkipF);
-    drawRows(c1, y, {{{"K", "or", "Ctrl", "+", "Space"}, "Play / pause"}, {{",", "or", "Ctrl", "+", "\xE2\x86\x90"}, "Previous song"}, {{".", "or", "Ctrl", "+", "\xE2\x86\x92"}, "Next song"}, {{"N", "or", "Ctrl", "+", "Enter"}, "Open Now Playing"}, {{"\xE2\x86\x90", "or", "\xE2\x86\x92"}, "On the seek bar: \xE2\x88\x92" + sb + " s / +" + sf + " s"}});
-    head(c2, top, "MOVE AROUND");
-    drawRows(c2, y, {{{"\xE2\x86\x91", "\xE2\x86\x93", "\xE2\x86\x90", "\xE2\x86\x92"}, "Move the focus"}, {{"Enter"}, "Choose"}, {{"Esc"}, "Go back, close a window"}, {{"F11"}, "Full screen"}, {{"?", "or", "F1"}, "Show this window"}});
-    drawText(F(18, 0), "The Ctrl shortcuts also work while you type in Search or on the sign-in page. Media keys on your keyboard work too.", px + 44, py + ph - 36 - 69 - 26, TH.fg2, pw - 88, 0, a);
+    int hy = py + 214; head(L, hy, "PLAYBACK"); head(R2, hy, "MOVE AROUND");
+    struct R { std::vector<std::string> keys; std::function<void(int, int)> d; };
+    auto txt = [&](const std::string& t) { return std::function<void(int, int)>([&, t](int x, int y) { drawText(F(20, 0), t, x, y + 30, TH.fg, 0, 0, a); }); };
+    auto rowsDraw = [&](int x, int y0, const std::vector<R>& rows) { int yy = y0; for (auto& r : rows) { int cx = x; for (auto& k : r.keys) { if (k == "or" || k == "+") cx = small(cx, yy + 2, k); else cx = cap(cx, yy + 3, k); } r.d(x + 268, yy); yy += 53; } };
+    rowsDraw(L, py + 248, {{{"K", "or", "Ctrl", "+", "Space"}, txt("Play / pause")}, {{",", "or", "Ctrl", "+", "\xE2\x86\x90"}, txt("Previous song")}, {{".", "or", "Ctrl", "+", "\xE2\x86\x92"}, txt("Next song")}, {{"N", "or", "Ctrl", "+", "Enter"}, txt("Open Now Playing")},
+      {{"\xE2\x86\x90", "or", "\xE2\x86\x92"}, [&](int x, int y) { segs(x, y + 15, {{"On the seek bar: \xE2\x88\x92", false}, {sb, true}, {" s /", false}}); segs(x, y + 40, {{"+", false}, {sf, true}, {" s", false}}); }}});
+    rowsDraw(R2, py + 248, {{{"\xE2\x86\x91", "\xE2\x86\x93", "\xE2\x86\x90", "\xE2\x86\x92"}, txt("Move the focus")}, {{"Enter"}, txt("Choose")}, {{"Esc"}, txt("Go back, close a window")}, {{"F11"}, txt("Full screen")}, {{"?", "or", "F1"}, txt("Show this window")}});
+    note("The Ctrl shortcuts also work while you type in Search or on the sign-in page. Media keys on your keyboard work too.", py + 553);
   } else {
-    bool ps = padKind == 2; int ox = px + 44, oy = top - 4;
-    // the pad picture
-    SDL_Color line = TH.fg3, body = darkTheme ? SDL_Color{42, 42, 44, 255} : SDL_Color{245, 245, 247, 255}, key = darkTheme ? SDL_Color{66, 66, 69, 255} : SDL_Color{233, 233, 236, 255};
-    rr(ox + 24, oy + 6, 90, 22, 11, line, a); rr(ox + 26, oy + 8, 86, 18, 9, key, a); rr(ox + 286, oy + 6, 90, 22, 11, line, a); rr(ox + 288, oy + 8, 86, 18, 9, key, a);
-    rr(ox, oy + 34, 400, 220, 100, line, a); rr(ox + 2, oy + 36, 396, 216, 98, body, a);
-    ringC(ox + 96, oy + (ps ? 170 : 110), 28, 3, key, line, a); ringC(ox + 96, oy + (ps ? 170 : 110), 11, 2, body, line, a);
-    ringC(ox + 232, oy + 170, 28, 3, key, line, a); ringC(ox + 232, oy + 170, 11, 2, body, line, a);
-    { int dx = ox + (ps ? 96 : 150), dy = oy + (ps ? 110 : 170); rr(dx - 8, dy - 26, 16, 52, 4, line, a); rr(dx - 26, dy - 8, 52, 16, 4, line, a); rr(dx - 6, dy - 24, 12, 48, 3, key, a); rr(dx - 24, dy - 6, 48, 12, 3, key, a); }
-    if (ps) { rr(ox + 150, oy + 62, 100, 48, 9, line, a); rr(ox + 152, oy + 64, 96, 44, 8, key, a); }
-    // face buttons
-    struct Fb { int dx, dy; SDL_Color c; const char* l; } fbs[4] = {{0, -26, {233, 180, 0, 255}, "Y"}, {-26, 0, {47, 111, 228, 255}, "X"}, {26, 0, {216, 58, 52, 255}, "B"}, {0, 26, {46, 164, 79, 255}, "A"}};
-    if (ps) { fbs[0].c = {63, 174, 133, 255}; fbs[1].c = {214, 110, 168, 255}; fbs[2].c = {225, 80, 80, 255}; fbs[3].c = {95, 140, 220, 255}; const char* g[4] = {"\xE2\x96\xB3", "\xE2\x96\xA1", "\xE2\x97\x8B", "\xC3\x97"}; for (int i = 0; i < 4; i++) fbs[i].l = g[i]; }
-    for (auto& f : fbs) { int cx = ox + 300 + f.dx, cy = oy + 100 + f.dy; rr(cx - 15, cy - 15, 30, 30, 15, f.c, a); drawText(F(16, 2), f.l, cx, cy + 6, {255, 255, 255, 255}, 0, 1, a); }
-    drawText(F(15, 2), padKind ? (ps ? "PlayStation controller" : "Xbox controller") : "No controller connected: showing the Xbox layout", ox + 200, oy + 290, TH.fg2, 0, 1, a);
-    // the rows
-    auto chip = [&](int x, int y, const std::string& l, int kind) {   // kind 0 wide label, 1 round colored face button
-      if (kind == 1) { int idx = l == "Y" ? 0 : l == "X" ? 1 : l == "B" ? 2 : l == "A" ? 3 : l == "\xE2\x96\xB3" ? 0 : l == "\xE2\x96\xA1" ? 1 : l == "\xE2\x97\x8B" ? 2 : 3; rr(x, y, 42, 42, 21, fbs[idx].c, a); drawText(F(18, 2), l, x + 21, y + 29, {255, 255, 255, 255}, 0, 1, a); return x + 42 + 8; }
-      return cap(x, y, l); };
-    auto row = [&](int x, int y, std::vector<std::pair<std::string, int>> ch, const std::string& d, int dx) { int cx = x; for (auto& c : ch) cx = chip(cx, y, c.first, c.second); drawText(F(20, 0), d, x + dx, y + 29, TH.fg, 0, 0, a); };
-    std::string sb = std::to_string(setSkipB), sf = std::to_string(setSkipF);
-    int gx = ox + 420, gy = top; int dx = 175; int y = gy;
-    std::string A = ps ? "\xC3\x97" : "A", B = ps ? "\xE2\x97\x8B" : "B", X = ps ? "\xE2\x96\xA1" : "X", Y = ps ? "\xE2\x96\xB3" : "Y";
-    row(gx, y, {{"D-pad", 0}, {"Stick", 0}}, "Move the focus", dx + 20); y += rowH;
-    row(gx, y, {{A, 1}}, "Choose", dx + 20); y += rowH;
-    row(gx, y, {{B, 1}}, "Go back, close a window", dx + 20); y += rowH;
-    row(gx, y, {{X, 1}}, "Play / pause", dx + 20); y += rowH;
-    row(gx, y, {{Y, 1}, {ps ? "Options" : "Start", 0}}, "Open Now Playing", dx + 20);
-    int g2 = gx + 490; y = gy;
-    row(g2, y, {{ps ? "L1" : "LB", 0}}, "Previous song", 95); y += rowH;
-    row(g2, y, {{ps ? "R1" : "RB", 0}}, "Next song", 95); y += rowH;
-    row(g2, y, {{ps ? "L2" : "LT", 0}}, "Skip back " + sb + " s", 95); y += rowH;
-    row(g2, y, {{ps ? "R2" : "RT", 0}}, "Skip forward " + sf + " s", 95); y += rowH;
-    row(g2, y, {{"Stick click", 0}}, "Play / pause", 150);
-    drawText(F(18, 0), std::string("On the Search page and the sign-in keyboard ") + (ps ? "\xE2\x96\xA1" : "X") + " deletes a letter, " + (ps ? "\xE2\x96\xB3" : "Y") + " switches capitals and " + (ps ? "Share" : "Select") + " types a space.", px + 44, py + ph - 36 - 69 - 26, TH.fg2, pw - 88, 0, a);
+    bool ps = padKind == 2;
+    keyImgDraw(std::string("pad-") + (ps ? "ps" : "xbox") + (darkTheme ? "-dark.png" : "-light.png"), (W - 340) / 2, py + 209, 340, 218, a);
+    SDL_Color chipFill = darkTheme ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}; int cfA = darkTheme ? 36 : 20, cbA = darkTheme ? 56 : 36;
+    auto chipW = [&](const std::string& l) { return std::max(53, textW(F(18, 2), l) + 43); };
+    auto chip = [&](int x, int y, const std::string& l) { int w = chipW(l); rr(x, y, w, 40, 11, chipFill, cbA * a / 255); rr(x + 1, y + 1, w - 2, 38, 10, darkTheme ? SDL_Color{52, 52, 55, 255} : SDL_Color{236, 236, 238, 255}, a); (void)cfA; drawText(F(18, 2), l, x + w / 2, y + 27, TH.fg, 0, 1, a); return x + w + 13; };
+    auto face = [&](int x, int y, int k) { // k 0 A/cross, 1 B/circle, 2 X/square, 3 Y/triangle
+      static const SDL_Color xc[4] = {{46, 164, 79, 255}, {216, 58, 52, 255}, {47, 111, 228, 255}, {233, 180, 0, 255}}; static const char* xl[4] = {"A", "B", "X", "Y"}; static const char* gl[4] = {"x", "o", "sq", "tr"};
+      if (ps) keyImgDraw(std::string("pad-glyph-") + gl[k] + ".png", x, y, 40, 40, a);
+      else { rr(x, y, 40, 40, 20, xc[k], a); drawText(F(19, 2), xl[k], x + 20, y + 27, {255, 255, 255, 255}, 0, 1, a); }
+      return x + 40 + 13; };
+    struct Cell { int x, y; };
+    auto rowAt = [&](int x, int y, std::function<int(int, int)> chips, std::function<void(int, int)> desc) { int ex = chips(x, y + 2); desc(ex + 9, y); };
+    auto dtxt = [&](const std::string& t) { return std::function<void(int, int)>([&, t](int x, int y) { drawText(F(20, 0), t, x, y + 29, TH.fg, 0, 0, a); }); };
+    auto dskip = [&](const char* w, const std::string& n) { return std::function<void(int, int)>([&, w, n](int x, int y) { segs(x, y + 29, {{w, false}, {n, true}, {" s", false}}); }); };
+    int y0 = py + 448, pitch = 51;
+    rowAt(L, y0, [&](int x, int y) { x = chip(x, y, "D-pad"); return chip(x, y, "Stick"); }, dtxt("Move the focus"));
+    rowAt(L, y0 + pitch, [&](int x, int y) { return face(x, y, 0); }, dtxt("Choose"));
+    rowAt(L, y0 + 2 * pitch, [&](int x, int y) { return face(x, y, 1); }, dtxt("Go back, close a window"));
+    rowAt(L, y0 + 3 * pitch, [&](int x, int y) { return face(x, y, 2); }, dtxt("Play / pause"));
+    rowAt(L, y0 + 4 * pitch, [&](int x, int y) { x = face(x, y, 3); return chip(x, y, ps ? "Options" : "Start"); }, dtxt("Open Now Playing"));
+    rowAt(R2, y0, [&](int x, int y) { return chip(x, y, ps ? "L1" : "LB"); }, dtxt("Previous song"));
+    rowAt(R2, y0 + pitch, [&](int x, int y) { return chip(x, y, ps ? "R1" : "RB"); }, dtxt("Next song"));
+    rowAt(R2, y0 + 2 * pitch, [&](int x, int y) { return chip(x, y, ps ? "L2" : "LT"); }, dskip("Skip back ", sb));
+    rowAt(R2, y0 + 3 * pitch, [&](int x, int y) { return chip(x, y, ps ? "R2" : "RT"); }, dskip("Skip forward ", sf));
+    rowAt(R2, y0 + 4 * pitch, [&](int x, int y) { return chip(x, y, "Stick click"); }, dtxt("Play / pause, on every page"));
+    note(ps ? "On the Search page \xE2\x96\xA1 deletes a letter, \xE2\x96\xB3 switches capitals and Share types a space." : "On the Search page X deletes a letter, Y switches capitals and Select types a space.", py + 735);
   }
-  modalBtn(px + 44, py + ph - 36 - 69, pw - 88, 69, "Done", keysOpen, "keysdone", e);
-  addHit(px + 44, py + ph - 36 - 69, pw - 88, 69, [] { keysOpen = false; });
+  { int bx = L, by = py + 775, bw = pw - 88, bh = 68; rr(bx, by, bw, bh, 11, darkTheme ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(20 * e)); drawText(F(22, 1), "Done", bx + bw / 2, by + 44, TH.fg, 0, 1, a);
+    addHit(bx, by, bw, bh, [] { keysOpen = false; }); }
 }
 #endif
 static void keysCmd(Cmd c) {
@@ -2630,7 +2635,9 @@ static void padsRefresh() {
   for (int i = 0; i < SDL_NumJoysticks(); i++) if (SDL_IsGameController(i)) if (SDL_GameController* c = SDL_GameControllerOpen(i)) {
     gPads.push_back(c);
     SDL_GameControllerType t = SDL_GameControllerGetType(c);
-    int k = (t == SDL_CONTROLLER_TYPE_PS3 || t == SDL_CONTROLLER_TYPE_PS4 || t == SDL_CONTROLLER_TYPE_PS5) ? 2 : 1;
+    std::string nm = SDL_GameControllerName(c) ? SDL_GameControllerName(c) : ""; for (auto& ch : nm) ch = (char)tolower((unsigned char)ch);
+    bool psName = nm.find("playstation") != std::string::npos || nm.find("dualshock") != std::string::npos || nm.find("dualsense") != std::string::npos || nm.find("ps4") != std::string::npos || nm.find("ps5") != std::string::npos || nm.find("ps3") != std::string::npos || nm.find("wireless controller") != std::string::npos;
+    int k = (t == SDL_CONTROLLER_TYPE_PS3 || t == SDL_CONTROLLER_TYPE_PS4 || t == SDL_CONTROLLER_TYPE_PS5 || SDL_GameControllerGetVendor(c) == 0x054c || psName) ? 2 : 1;
     if (!padKind || k == 2) padKind = k;
   }
 }
@@ -2832,7 +2839,7 @@ int main(int argc, char** argv) {
       else if (s == "WAIT") SDL_Delay(getenv("WAITMS") ? atoi(getenv("WAITMS")) : 150);
       else if (s == "KEYS") { keysOpen = true; }
 #ifndef COUCHTUNES_WEBOS
-      else if (s == "KEYTAB") { keysTab = 1; padKind = padKind ? padKind : 2; }
+      else if (s == "KEYTAB") { keysTab = 1; padKind = 2; } else if (s == "KEYTABX") { keysTab = 1; padKind = 1; }
 #endif
       else if (s == "DARK") { darkTheme = !darkTheme; setTheme(darkTheme); makeBackground(); }
     }

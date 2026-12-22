@@ -26,7 +26,7 @@ jobs:
           D="couchtunes-native"
           mkdir -p "$D"
           cp native/build/couchtunes-native "$D/"
-          cp native/assets/*.ttf native/assets/icon.png native/assets/splash.png "$D/"
+          cp native/assets/*.ttf native/assets/*.png "$D/"
           cat > "$D/README.txt" <<'EOT'
           Couchtunes Native (Linux, x86_64)
           Run ./couchtunes-native. F11 toggles full screen. Esc on the first page opens the Quit prompt.
@@ -70,7 +70,7 @@ jobs:
           D="Couchtunes-Native"
           mkdir -p "$D"
           cp native/build/couchtunes-native.exe "$D/Couchtunes-Native.exe"
-          cp native/assets/*.ttf native/assets/icon.png native/assets/splash.png "$D/"
+          cp native/assets/*.ttf native/assets/*.png "$D/"
           ldd native/build/couchtunes-native.exe | awk '/ucrt64/ {print $3}' | sort -u | xargs -I{} cp {} "$D/"
           zip -r "Couchtunes-Native-$VER-windows-x64.zip" "$D"
           ls -la "$D"
@@ -101,7 +101,7 @@ jobs:
           VER="${GITHUB_REF_NAME:-dev}"
           mkdir -p AppDir/usr/bin
           cp native/build/couchtunes-native AppDir/usr/bin/
-          cp native/assets/*.ttf native/assets/icon.png native/assets/splash.png AppDir/usr/bin/
+          cp native/assets/*.ttf native/assets/*.png AppDir/usr/bin/
           cp flatpak/native/io.github.captechomar.CouchtunesNative.desktop couchtunes-native.desktop
           sed -i 's/^Icon=.*/Icon=couchtunes-native/' couchtunes-native.desktop
           cp flatpak/native/icon-128.png couchtunes-native.png
