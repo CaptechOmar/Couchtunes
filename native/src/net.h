@@ -31,6 +31,7 @@ static std::vector<std::string> configPaths(const char* arg) {
   v.push_back("/home/root/couchtunes-native.json");
   v.push_back("/media/developer/couchtunes-native.json");
   if (const char* h = getenv("HOME")) v.push_back(std::string(h) + "/.couchtunes-native.json");
+  if (const char* h = getenv("USERPROFILE")) v.push_back(std::string(h) + "/.couchtunes-native.json");
   return v;
 }
 

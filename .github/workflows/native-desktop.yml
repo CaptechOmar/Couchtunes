@@ -1,0 +1,78 @@
+name: Native app (Linux and Windows)
+on:
+  push:
+    branches: [native, main]
+    paths: ['native/**', '.github/workflows/native-desktop.yml']
+  workflow_dispatch:
+  workflow_call:      # the release workflow runs these same jobs on a tag
+permissions:
+  contents: read
+jobs:
+  native-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools and libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++ make pkg-config libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libcurl4-openssl-dev libfreetype-dev libharfbuzz-dev
+      - name: Build
+        working-directory: native
+        run: make
+      - name: Package
+        run: |
+          set -e
+          VER="${GITHUB_REF_NAME:-dev}"
+          D="couchtunes-native"
+          mkdir -p "$D"
+          cp native/build/couchtunes-native "$D/"
+          cp native/assets/*.ttf native/assets/icon.png native/assets/splash.png "$D/"
+          cat > "$D/README.txt" <<'EOT'
+          Couchtunes Native (Linux, x86_64)
+          Run ./couchtunes-native. F11 toggles full screen. Esc on the first page opens the Quit prompt.
+          Needs these system libraries (Ubuntu/Debian names): libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libcurl4 libfreetype6 libharfbuzz0b
+          Fedora: SDL2 SDL2_image SDL2_mixer libcurl freetype harfbuzz
+          EOT
+          sed -i 's/^          //' "$D/README.txt"
+          tar czf "Couchtunes-Native-$VER-linux-x86_64.tar.gz" "$D"
+      - uses: actions/upload-artifact@v4
+        with: { name: native-linux, path: 'Couchtunes-Native-*-linux-x86_64.tar.gz' }
+
+  native-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            make
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-SDL2
+            mingw-w64-x86_64-SDL2_image
+            mingw-w64-x86_64-SDL2_mixer
+            mingw-w64-x86_64-curl
+            mingw-w64-x86_64-freetype
+            mingw-w64-x86_64-harfbuzz
+            zip
+      - name: Build
+        working-directory: native
+        run: make
+      - name: Package (the exe, the DLLs it needs, fonts)
+        run: |
+          set -e
+          VER="${GITHUB_REF_NAME:-dev}"
+          D="Couchtunes-Native"
+          mkdir -p "$D"
+          cp native/build/couchtunes-native.exe "$D/Couchtunes-Native.exe"
+          cp native/assets/*.ttf native/assets/icon.png native/assets/splash.png "$D/"
+          ldd native/build/couchtunes-native.exe | awk '/mingw64/ {print $3}' | sort -u | xargs -I{} cp {} "$D/"
+          zip -r "Couchtunes-Native-$VER-windows-x64.zip" "$D"
+          ls -la "$D"
+      - uses: actions/upload-artifact@v4
+        with: { name: native-windows, path: 'Couchtunes-Native-*-windows-x64.zip' }

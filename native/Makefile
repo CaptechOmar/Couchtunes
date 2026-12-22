@@ -7,7 +7,7 @@ ifdef WEBOS
   NDK  ?= $(HOME)/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot
   CXX  = $(NDK)/bin/arm-webos-linux-gnueabi-g++
   SYSROOT = $(NDK)/arm-webos-linux-gnueabi/sysroot
-  CXXFLAGS += -O2 -std=c++17 -Wall -I$(SYSROOT)/usr/include/SDL2 -I$(SYSROOT)/usr/include/freetype2 -I$(SYSROOT)/usr/include -I$(HB)/src
+  CXXFLAGS += -DCOUCHTUNES_WEBOS -O2 -std=c++17 -Wall -I$(SYSROOT)/usr/include/SDL2 -I$(SYSROOT)/usr/include/freetype2 -I$(SYSROOT)/usr/include -I$(HB)/src
   LDFLAGS  += -static-libstdc++ -static-libgcc -Wl,-rpath-link,$(SYSROOT)/usr/lib
   LIBS = -lSDL2 -lSDL2_image -lSDL2_mixer -lcurl -lfreetype -lpthread
   HBOBJ = $(OUT)/harfbuzz.o

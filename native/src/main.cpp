@@ -6,8 +6,14 @@
 #include <SDL_image.h>
 #include <SDL_mixer.h>
 #include <unistd.h>
+#ifdef __linux__
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#endif
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(p, m) _mkdir(p)
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -65,7 +71,9 @@ class Pool {
   void push(std::function<void()> f) { { std::lock_guard<std::mutex> l(m); q.push_back(std::move(f)); } cv.notify_one(); }
  private:
   void run() {
+#ifdef __linux__
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 4);   // background work must not starve the drawing thread
+#endif
     for (;;) {
       std::function<void()> f;
       { std::unique_lock<std::mutex> l(m); cv.wait(l, [this] { return stop || !q.empty(); }); if (stop && q.empty()) return; f = std::move(q.front()); q.pop_front(); }
@@ -1870,10 +1878,11 @@ static std::vector<Recent> recents; static int skLayout = 0;   // 0 QWERTY, 1 al
 static std::string statePathUsed, savedTheme, savedLogin[3]; static bool savedLoginSet = false;
 static std::vector<std::string> stateDirs() {
   std::vector<std::string> d;
-  if (!cfgPathUsed.empty()) { size_t k = cfgPathUsed.find_last_of('/'); d.push_back(k == std::string::npos ? "." : cfgPathUsed.substr(0, k)); }
+  if (!cfgPathUsed.empty()) { size_t k = cfgPathUsed.find_last_of("/\\"); d.push_back(k == std::string::npos ? "." : cfgPathUsed.substr(0, k)); }
   d.push_back("/media/developer");
   if (char* pp = SDL_GetPrefPath("captechomar", "couchtunes")) { std::string x = pp; SDL_free(pp); while (!x.empty() && x.back() == '/') x.pop_back(); d.push_back(x); }
   if (const char* h = getenv("HOME")) d.push_back(h);
+  if (const char* h = getenv("USERPROFILE")) d.push_back(h);
   d.push_back("/tmp");
   return d;
 }
@@ -2551,7 +2560,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--script") && i + 1 < argc) script = argv[++i];
     else if (!strcmp(argv[i], "--frames") && i + 1 < argc) shotFrames = atoi(argv[++i]);
   }
-  setenv("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true", 1);   // ask webOS to deliver the Back key to the app
+  SDL_setenv("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true", 1);   // ask webOS to deliver the Back key to the app
   curl_global_init(CURL_GLOBAL_DEFAULT);
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
   IMG_Init(IMG_INIT_JPG | IMG_INIT_PNG | IMG_INIT_WEBP);
@@ -2562,11 +2571,20 @@ int main(int argc, char** argv) {
   SDL_Window* win;
   if (shot) win = SDL_CreateWindow("Couchtunes", 0, 0, W, H, 0);
   else {
+#ifdef COUCHTUNES_WEBOS
     SDL_DisplayMode m; int w = W, h = H;
     if (SDL_GetDesktopDisplayMode(0, &m) == 0 && m.w > 0) { w = m.w; h = m.h; }
     win = SDL_CreateWindow("Couchtunes", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, w, h, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI);
+#else
+    // on a computer it is a normal resizable window (F11 or Alt+Enter toggles full screen; --fullscreen starts that way)
+    bool fs = false; for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--fullscreen")) fs = true;
+    win = SDL_CreateWindow("Couchtunes", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
+#endif
   }
   if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
+#ifndef COUCHTUNES_WEBOS
+  for (const char* b : std::initializer_list<const char*>{SDL_GetBasePath(), "assets/", "native/assets/"}) { if (!b) continue; if (SDL_Surface* ic = IMG_Load((std::string(b) + "icon.png").c_str())) { SDL_SetWindowIcon(win, ic); SDL_FreeSurface(ic); break; } }
+#endif
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
   R = SDL_CreateRenderer(win, -1, shot ? SDL_RENDERER_SOFTWARE : (SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC));
   if (!R) R = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
@@ -2603,6 +2621,9 @@ int main(int argc, char** argv) {
           || (e.type == SDL_MOUSEMOTION && (e.motion.xrel || e.motion.yrel))) lastInT = SDL_GetTicks();   // only real input wakes the screen; the TV's housekeeping events must not
       if (e.type == SDL_QUIT) { if (quitOpen) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
       else if (e.type == SDL_KEYDOWN) {
+#ifndef COUCHTUNES_WEBOS
+        if (e.key.keysym.sym == SDLK_F11 || (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT))) { SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP); continue; }
+#endif
         if (e.key.keysym.sym == SDLK_BACKSPACE && tab == T_SEARCH && pages.empty() && !npOpen) { sqBack(); continue; }
         Cmd c = cmdOf(e.key.keysym); if (keysOpen) lastKeyDbg = lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode);
         { hits.clear(); if (c == Cmd::None) { if (getenv("COUCHTUNES_DEBUG")) say("Unmapped key: " + lastKey + " scancode " + std::to_string((int)e.key.keysym.scancode)); continue; } doCmd(c); }

@@ -79,9 +79,11 @@ Download the latest files from the [Releases](../../releases) page.
 | Linux (Flatpak beta) | [`couchtunes-beta.flatpakref`](https://captechomar.github.io/Couchtunes/flatpak/couchtunes-beta.flatpakref) | `flatpak install --user https://captechomar.github.io/Couchtunes/flatpak/couchtunes-beta.flatpakref`. Gets the pre-releases. Start it with `flatpak run io.github.captechomar.Couchtunes//beta`. |
 | Linux (Flatpak file) | `Couchtunes.flatpak` | `flatpak install --user ./Couchtunes.flatpak` (no automatic updates) |
 | **Windows** | `Couchtunes-*-windows-portable.exe` | Run it. No installer, and nothing is written outside its own settings folder |
+| Linux, native (lightweight) | `Couchtunes-Native-*-linux-x86_64.tar.gz` | The C++/SDL2 build, no browser engine inside (the same app as on the TV). Unpack it and run `./couchtunes-native`. Needs SDL2, SDL2_image, SDL2_mixer, curl, freetype and harfbuzz from your distro (listed in the README.txt inside) |
+| Windows, native (lightweight) | `Couchtunes-Native-*-windows-x64.zip` | The same native build. Unzip it and run `Couchtunes-Native.exe`; the DLLs it needs are in the folder |
 | **Any browser** | `src/index.html` | Open it, or add `?tv` for the TV layout. The server must allow cross-origin requests |
 
-The desktop apps start full screen. Press `F11` to toggle it, and `Esc` on the first page to get the Quit prompt.
+The Electron desktop apps start full screen; the native desktop builds start in a window. Press `F11` to toggle it, and `Esc` on the first page to get the Quit prompt.
 
 Sign in with your server address, user name and password. For a server behind HTTPS, use the full address, for example `https://music.example.com`.
 
