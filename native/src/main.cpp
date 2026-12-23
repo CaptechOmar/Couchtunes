@@ -185,17 +185,22 @@ static SDL_Renderer* R;
 static float gdt = 0.016f;
 static int frameNo = 0;
 static std::map<std::string, Font*> fonts; static std::string fontDir;
+static float gTextScale = 1.f;   // screen pixels per layout pixel: text is rendered at the real resolution so it stays sharp when the window is not 1920 x 1080
 static Font* F(int px, int weight = 0) {
   std::string k = std::to_string(px) + "/" + std::to_string(weight);
   auto it = fonts.find(k); if (it != fonts.end()) return it->second;
   static const char* names[3] = {"Inter-Regular.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf"};
-  Font* f = fontOpen(fontDir + names[weight], px);
+  int ppx = std::max(6, (int)lroundf(px * gTextScale)); float sc = (float)ppx / px;
+  Font* f = fontOpen(fontDir + names[weight], ppx);
   static const int arW[3] = {400, 600, 700};   // Arabic text uses Playpen Sans Arabic, at the weight of the style
-  Font* fb = fontOpen(fontDir + "PlaypenSansArabic.ttf", px, arW[weight]);
+  Font* fb = fontOpen(fontDir + "PlaypenSansArabic.ttf", ppx, arW[weight]);
   if (!f) f = fb;
+  if (f) f->sc = sc; if (fb) fb->sc = sc;
   if (f && fb && f != fb) fontSetFallback(f, fb);
   return fonts[k] = f;
 }
+static float fTop(Font* f) { return (f->ascent + 1) / f->sc; }    // from the text's top edge down to its baseline, in layout pixels
+static float fHeight(Font* f) { return f->height / f->sc; }
 
 struct Tex { SDL_Texture* t = nullptr; SDL_Texture* blur = nullptr; int w = 0, h = 0; int used = 0; bool hasAcc = false; SDL_Color acc{255, 255, 255, 255}, ink{30, 38, 42, 255}; };
 
@@ -212,8 +217,8 @@ static Tex text(Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
   std::string base = s, shown = s;
   SDL_Surface* sf = renderText(f, shown, c);
   bool first = true;
-  while (sf && maxW && sf->w > maxW && !base.empty()) {
-    int wasW = sf->w;
+  while (sf && maxW && sf->w / f->sc > maxW && !base.empty()) {
+    int wasW = (int)(sf->w / f->sc);
     SDL_FreeSurface(sf);
     size_t n = base.size() - 1;
     if (first && base.size() > 8) { n = std::min(n, (size_t)((double)base.size() * maxW / wasW)); first = false; }   // jump close to the right length, then trim a letter at a time
@@ -224,19 +229,28 @@ static Tex text(Font* f, const std::string& s, SDL_Color c, int maxW = 0) {
     sf = renderText(f, shown, c);
   }
   if (!sf) return {};
-  Tex t; t.t = SDL_CreateTextureFromSurface(R, sf); t.w = sf->w; t.h = sf->h;
+  Tex t; t.t = SDL_CreateTextureFromSurface(R, sf); t.w = (int)lroundf(sf->w / f->sc); t.h = (int)lroundf(sf->h / f->sc);
   SDL_SetTextureBlendMode(t.t, SDL_BLENDMODE_BLEND);
   SDL_FreeSurface(sf);
   textCache[k] = t;
   return t;
 }
+#ifndef COUCHTUNES_WEBOS
+// text is drawn at the output's real resolution (not 1920 x 1080 scaled down), which is what keeps small light text smooth
+static void applyTextScale() {
+  int ow = 0, oh = 0; SDL_GetRendererOutputSize(R, &ow, &oh); if (ow <= 0) return;
+  float ns = std::max(0.5f, std::min(2.5f, (float)ow / W)); ns = roundf(ns * 20.f) / 20.f; if (const char* ts = getenv("COUCHTUNES_TEXTSCALE")) ns = (float)atof(ts);
+  if (fabsf(ns - gTextScale) < 0.001f) return;
+  gTextScale = ns; for (auto& e : textCache) SDL_DestroyTexture(e.second.t); textCache.clear(); fonts.clear();
+}
+#endif
 static int textW(Font* f, const std::string& s) { return text(f, s, {255, 255, 255, 255}).w; }
 // y is the text baseline; align: 0 left, 1 centre, 2 right
 static void drawText(Font* f, const std::string& s, int x, int base, SDL_Color c, int maxW = 0, int align = 0, int alpha = 255) {
   textDefer = true; Tex t = text(f, s, c, maxW); textDefer = false;
   if (!t.t) return;
   int dx = align == 1 ? x - t.w / 2 : (align == 2 ? x - t.w : x);
-  SDL_Rect d{dx, base - f->ascent - 1, t.w, t.h};
+  SDL_Rect d{dx, (int)lroundf(base - fTop(f)), t.w, t.h};
   SDL_SetTextureAlphaMod(t.t, alpha);
   SDL_RenderCopy(R, t.t, nullptr, &d);
 }
@@ -1392,7 +1406,7 @@ static void lyBuild(const Song& s, const Lyr& L) {
 }
 static void drawTextScaled(Font* f, const std::string& s, int x, int base, SDL_Color c, int alpha, float sc, float pivotY) {
   Tex t = text(f, s, c, 0); if (!t.t) return;
-  float top0 = (float)(base - f->ascent - 1), y0 = pivotY + (top0 - pivotY) * sc;
+  float top0 = (float)base - fTop(f), y0 = pivotY + (top0 - pivotY) * sc;
   SDL_Rect d{x, (int)y0, (int)(t.w * sc), (int)(t.h * sc)};
   SDL_SetTextureAlphaMod(t.t, std::max(0, std::min(255, alpha))); SDL_RenderCopy(R, t.t, nullptr, &d);
 }
@@ -1441,7 +1455,7 @@ static void drawLyrics(float dt, float alpha) {
     if (r.kind == 0) {
       float a = (0.38f + (0.26f - 0.38f) * pa); a = a + (1.f - a) * o; float sc = 1.f + 0.04f * o;
       for (size_t j = 0; j < r.wrap.size(); j++) {
-        float top = yy + 8 + j * LY_LH; int base = (int)(top + (LY_LH - f->height) / 2.f + f->ascent);
+        float top = yy + 8 + j * LY_LH; int base = (int)(top + (LY_LH - fHeight(f)) / 2.f + f->ascent / f->sc);
         drawTextScaled(f, r.wrap[j], LY_X, base, white, (int)(255 * a * mask * alpha), sc, yc);
       }
     } else {
@@ -1876,6 +1890,7 @@ static void nowCmd(Cmd c) {
 // ---------------------------------------------------------------- saved state (recent searches, keyboard layout), kept next to the config
 struct Recent { char kind = 'a'; std::string id, title, sub, cover; Song song; };
 static std::vector<Recent> recents; static int skLayout = 0;   // 0 QWERTY, 1 alphabetical
+static int themeMode = 0;   // 0 light, 1 dark, 2 auto (follow the system; computer version)
 static std::string statePathUsed, savedTheme, savedLogin[3]; static bool savedLoginSet = false;
 static std::vector<std::string> stateDirs() {
   std::vector<std::string> d;
@@ -1903,7 +1918,7 @@ static std::string coverDirPath() {
 static bool stateOk = true;
 static void stateSave() {
   std::string out = "layout\t" + std::to_string(skLayout) + "\n";
-  out += std::string("set\ttheme\t") + (darkTheme ? "dark" : "light") + "\nset\tquality\t" + std::to_string(setQuality) + "\nset\tskipb\t" + std::to_string(setSkipB) + "\nset\tskipf\t" + std::to_string(setSkipF) + "\n";
+  out += std::string("set\ttheme\t") + (themeMode == 2 ? "auto" : darkTheme ? "dark" : "light") + "\nset\tquality\t" + std::to_string(setQuality) + "\nset\tskipb\t" + std::to_string(setSkipB) + "\nset\tskipf\t" + std::to_string(setSkipF) + "\n";
   if (savedLoginSet) out += "login\t" + clean(savedLogin[0]) + "\t" + clean(savedLogin[1]) + "\t" + clean(savedLogin[2]) + "\n";
   for (auto& r : recents) out += std::string("recent\t") + r.kind + "\t" + clean(r.id) + "\t" + clean(r.title) + "\t" + clean(r.sub) + "\t" + clean(r.cover) + "\t" + clean(r.song.artist) + "\t" + clean(r.song.album) + "\t" + clean(r.song.albumId) + "\t" + std::to_string(r.song.duration) + "\n";
   std::vector<std::string> tries; if (!statePathUsed.empty()) tries.push_back(statePathUsed);
@@ -2255,15 +2270,44 @@ static void setupViews();
 static void modalBtn(int x, int y, int w, int h, const std::string& label, bool foc, const std::string& key, float e, float sc = 1.f);
 // ---------------------------------------------------------------- settings
 static void applyTheme(bool dark) { darkTheme = dark; setTheme(dark); makeBackground(); stateSave(); }
+#ifndef COUCHTUNES_WEBOS
+// "Auto" follows the system's light / dark setting (computer version only)
+#ifdef _WIN32
+extern "C" long __stdcall RegGetValueA(void*, const char*, const char*, unsigned long, unsigned long*, void*, unsigned long*);
+#endif
+static bool systemDark() {
+#ifdef _WIN32
+  unsigned long v = 1, n = sizeof v;
+  if (RegGetValueA((void*)(uintptr_t)0x80000001, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", 0x10, nullptr, &v, &n) == 0) return v == 0;
+  return false;
+#else
+  bool dark = false;
+  if (FILE* p = popen("gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null", "r")) { char b[128] = {0}; if (fgets(b, sizeof b, p)) dark = strstr(b, "dark") != nullptr; pclose(p); }
+  if (!dark) if (const char* g = getenv("GTK_THEME")) { std::string t = g; for (auto& c : t) c = (char)tolower((unsigned char)c); dark = t.find("dark") != std::string::npos; }
+  return dark;
+#endif
+}
+static void applyThemeMode(int m) { themeMode = m; bool d = m == 2 ? systemDark() : m == 1; if (d != darkTheme) { darkTheme = d; setTheme(d); makeBackground(); } stateSave(); }
+#endif
 struct Chip { std::string label, sub; int val; };
 static std::vector<Chip> settingChips(int row) {
+#ifndef COUCHTUNES_WEBOS
+  if (row == 0) return {{"Auto", "Follows your device", 2}, {"Light", "Bright background", 0}, {"Dark", "Easy on the eyes", 1}};
+#endif
   if (row == 0) return {{"Light", "Bright background", 0}, {"Dark", "Easy on the eyes", 1}};
   if (row == 1) return {{"Original", "No conversion", 0}, {"High", "MP3 320 kbps", 320}, {"Medium", "MP3 192 kbps", 192}, {"Low", "MP3 128 kbps", 128}};
   if (row == 2 || row == 3) return {{"5 s", "", 5}, {"10 s", "", 10}, {"15 s", "", 15}, {"20 s", "", 20}};
   return {};
 }
-static int settingCur(int row) { return row == 0 ? (darkTheme ? 1 : 0) : row == 1 ? setQuality : row == 2 ? setSkipB : setSkipF; }
+static int settingCur(int row) {
+#ifndef COUCHTUNES_WEBOS
+  if (row == 0) return themeMode;
+#endif
+  return row == 0 ? (darkTheme ? 1 : 0) : row == 1 ? setQuality : row == 2 ? setSkipB : setSkipF; }
 static void settingSet(int row, int v) {
+#ifndef COUCHTUNES_WEBOS
+  if (row == 0) { applyThemeMode(v); return; }
+#endif
   if (row == 0) { applyTheme(v == 1); return; }
   if (row == 1) { setQuality = v; say("Quality applies from the next track"); }
   else if (row == 2) setSkipB = v; else setSkipF = v;
@@ -2398,9 +2442,13 @@ static int padKind = 0;            // 0 none connected, 1 Xbox-style, 2 PlayStat
 static bool lastInputPad = false;  // the last input came from a controller
 static int keysTab = 0;            // 0 keyboard, 1 controller
 static bool keysWasOpen = false;
+static int keysFocus = 0;           // 0 the tabs, 1 the Done button
 static void keysDesktopCmd(Cmd c) {
-  if (c == Cmd::Back || c == Cmd::Ok) keysOpen = false;
-  else if (c == Cmd::Left || c == Cmd::Right) keysTab = c == Cmd::Left ? 0 : 1;
+  if (c == Cmd::Back) keysOpen = false;
+  else if (c == Cmd::Ok) { if (keysFocus == 1) keysOpen = false; }
+  else if (c == Cmd::Down) keysFocus = 1;
+  else if (c == Cmd::Up) keysFocus = 0;
+  else if (keysFocus == 0 && (c == Cmd::Left || c == Cmd::Right)) keysTab = c == Cmd::Left ? 0 : 1;
 }
 static SDL_Texture* keyImg(const std::string& name) {   // pictures drawn by the web version's Shortcuts window, rendered to PNG files next to the fonts
   static std::map<std::string, SDL_Texture*> cache; auto it = cache.find(name); if (it != cache.end()) return it->second;
@@ -2409,7 +2457,7 @@ static SDL_Texture* keyImg(const std::string& name) {   // pictures drawn by the
 static void keyImgDraw(const std::string& name, int x, int y, int w, int h, int a) { if (SDL_Texture* t = keyImg(name)) { SDL_SetTextureAlphaMod(t, a); SDL_Rect d{x, y, w, h}; SDL_RenderCopy(R, t, nullptr, &d); } }
 static void drawKeysDesktop(float dt) {
   (void)dt; float e = anim("keysopen", keysOpen); if (e < 0.01f && !keysOpen) { keysWasOpen = false; return; }
-  if (keysOpen && !keysWasOpen) { keysTab = (padKind && lastInputPad) ? 1 : 0; keysWasOpen = true; }
+  if (keysOpen && !keysWasOpen) { keysTab = (padKind && lastInputPad) ? 1 : 0; keysFocus = 0; keysWasOpen = true; }
   if (keysOpen) hits.clear();
   fillA(0, 0, W, H, {0, 0, 0, 255}, (int)(115 * e));
   // same size and spacing as the web version's window (1160 x 879, centred)
@@ -2473,7 +2521,10 @@ static void drawKeysDesktop(float dt) {
     rowAt(R2, y0 + 4 * pitch, [&](int x, int y) { return chip(x, y, "Stick click"); }, dtxt("Play / pause, on every page"));
     note(ps ? "On the Search page \xE2\x96\xA1 deletes a letter, \xE2\x96\xB3 switches capitals and Share types a space." : "On the Search page X deletes a letter, Y switches capitals and Select types a space.", py + 735);
   }
-  { int bx = L, by = py + 775, bw = pw - 88, bh = 68; rr(bx, by, bw, bh, 11, darkTheme ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(20 * e)); drawText(F(22, 1), "Done", bx + bw / 2, by + 44, TH.fg, 0, 1, a);
+  { int bx = L, by = py + 775, bw = pw - 88, bh = 68; float fa = anim("keysdonef", keysFocus == 1);
+    if (fa > 0.01f) { int gx = (int)(bw * 0.012f * fa), gy = (int)(bh * 0.035f * fa); shadowCss(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, bw, bh, 10, 28, (int)(89 * fa * e)); rr(bx - gx, by - gy, bw + 2 * gx, bh + 2 * gy, 11, {255, 255, 255, 255}, (int)(255 * fa * e)); }
+    else rr(bx, by, bw, bh, 11, darkTheme ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(20 * e));
+    drawText(F(22, 1), "Done", bx + bw / 2, by + 44, fa > 0.5f ? SDL_Color{17, 17, 17, 255} : TH.fg, 0, 1, a);
     addHit(bx, by, bw, bh, [] { keysOpen = false; }); }
 }
 #endif
@@ -2628,7 +2679,7 @@ static void doCmd(Cmd c) {
 
 #ifndef COUCHTUNES_WEBOS
 // ---- controllers (computer version): the same buttons as the web version's pad support
-static std::vector<SDL_GameController*> gPads;
+static std::vector<SDL_GameController*> gPads; static bool needTextScale = false;
 static void padsRefresh() {
   for (auto* c : gPads) SDL_GameControllerClose(c);
   gPads.clear(); padKind = 0;
@@ -2743,6 +2794,9 @@ int main(int argc, char** argv) {
   R = SDL_CreateRenderer(win, -1, shot ? SDL_RENDERER_SOFTWARE : (SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC));
   if (!R) R = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
   SDL_RenderSetLogicalSize(R, W, H);
+#ifndef COUCHTUNES_WEBOS
+  applyTextScale();
+#endif
 
   {  // fonts live next to the binary
     std::vector<std::string> dirs;
@@ -2756,12 +2810,18 @@ int main(int argc, char** argv) {
 
   bool haveCfg = loadConfig(cfgArg); stateLoad();
   if (savedLoginSet) { cfg.server = savedLogin[0]; cfg.user = savedLogin[1]; cfg.password = savedLogin[2]; haveCfg = true; }
-  darkTheme = !savedTheme.empty() ? savedTheme == "dark" : cfg.theme == "dark"; setTheme(darkTheme); makeBackground();
+  darkTheme = !savedTheme.empty() ? savedTheme == "dark" : cfg.theme == "dark";
+#ifndef COUCHTUNES_WEBOS
+  if (savedTheme == "auto" || (savedTheme.empty() && cfg.theme != "dark" && cfg.theme != "light")) { themeMode = 2; darkTheme = systemDark(); } else themeMode = darkTheme ? 1 : 0;
+#endif
+  setTheme(darkTheme); makeBackground();
   if (haveCfg) { signedIn = true; setupViews(); }
   else { loginOpen = true; lf[0] = "http://"; }
 
   SDL_Texture* splashTex = nullptr; Uint32 splashT0 = SDL_GetTicks();
+#ifdef COUCHTUNES_WEBOS
   if (!getenv("COUCHTUNES_NOSPLASH")) { SDL_Surface* sf = IMG_Load((fontDir + "splash.png").c_str()); if (sf) { splashTex = SDL_CreateTextureFromSurface(R, sf); SDL_FreeSurface(sf); } }
+#endif
   std::vector<std::string> steps;
   if (script) { std::stringstream ss(script); std::string t; while (std::getline(ss, t, ',')) steps.push_back(t); }
   size_t stepAt = 0; int lastStepFrame = 0;
@@ -2774,7 +2834,9 @@ int main(int argc, char** argv) {
       if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEWHEEL || e.type == SDL_TEXTINPUT || e.type == SDL_QUIT || e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_JOYBUTTONDOWN || e.type == SDL_CONTROLLERAXISMOTION
           || (e.type == SDL_MOUSEMOTION && (e.motion.xrel || e.motion.yrel))) lastInT = SDL_GetTicks();   // only real input wakes the screen; the TV's housekeeping events must not
 #ifndef COUCHTUNES_WEBOS
+      if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED && themeMode == 2) applyThemeMode(2);
       if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) padsRefresh();
+      if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED || e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)) needTextScale = true;
       if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN) lastInputPad = false;
 #endif
       if (e.type == SDL_QUIT) { if (quitOpen) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
@@ -2845,6 +2907,7 @@ int main(int argc, char** argv) {
     }
 #ifndef COUCHTUNES_WEBOS
     if (padPoll(win)) lastInT = SDL_GetTicks();
+    if (needTextScale) { needTextScale = false; applyTextScale(); }
 #endif
     Uint32 now = SDL_GetTicks(); float dt = (now - last) / 1000.0f; last = now; if (dt > 0.1f) dt = 0.1f;
     fpsN++; if (now - fpsT >= 1000) { fps = fpsN; fpsN = 0; fpsT = now; }

@@ -12,7 +12,7 @@
 #include <algorithm>
 #include <cstdint>
 
-struct Font { FT_Face face = nullptr; hb_font_t* hb = nullptr; int px = 0; int ascent = 0, descent = 0, height = 0; Font* fb = nullptr; };
+struct Font { FT_Face face = nullptr; hb_font_t* hb = nullptr; int px = 0; int ascent = 0, descent = 0, height = 0; Font* fb = nullptr; float sc = 1.f; };   // ascent, descent, height are in pixels of the rendered text; sc is how many of those make one layout pixel (the text is drawn at the screen's own resolution)
 
 static FT_Library g_ft;
 static bool ftInit() { return FT_Init_FreeType(&g_ft) == 0; }

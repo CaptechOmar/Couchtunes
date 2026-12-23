@@ -14,6 +14,9 @@ ifdef WEBOS
 else
   CXXFLAGS += -O2 -std=c++17 -Wall $(shell pkg-config --cflags sdl2 SDL2_image SDL2_mixer libcurl freetype2 harfbuzz)
   LIBS = $(shell pkg-config --libs sdl2 SDL2_image SDL2_mixer libcurl freetype2 harfbuzz) -lpthread
+  ifeq ($(OS),Windows_NT)
+    LIBS += -ladvapi32
+  endif
 endif
 
 HB ?= third_party/harfbuzz
