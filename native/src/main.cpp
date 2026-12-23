@@ -872,7 +872,7 @@ static void cardAt(const Card& c, int x, int y, int cover, float fa, int titlePx
   if (nameBelow) {
     int tx = circle ? x + cover / 2 : x;
     drawText(F(titlePx, 0), c.title, tx, y + cover + (titlePx > 21 ? 40 : 38), TH.fg, cover, circle ? 1 : 0);
-    drawText(F(titlePx - 2, 0), c.sub, tx, y + cover + (titlePx > 21 ? 65 : 63), TH.fg3, cover, circle ? 1 : 0);
+    drawText(F(titlePx - 2, 0), c.sub, tx, y + cover + (titlePx > 21 ? 65 : 63), TH.fg2, cover, circle ? 1 : 0);
   }
 }
 
