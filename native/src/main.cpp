@@ -2272,13 +2272,10 @@ static void modalBtn(int x, int y, int w, int h, const std::string& label, bool 
 static void applyTheme(bool dark) { darkTheme = dark; setTheme(dark); makeBackground(); stateSave(); }
 #ifndef COUCHTUNES_WEBOS
 // "Auto" follows the system's light / dark setting (computer version only)
-#ifdef _WIN32
-extern "C" long __stdcall RegGetValueA(void*, const char*, const char*, unsigned long, unsigned long*, void*, unsigned long*);
-#endif
 static bool systemDark() {
 #ifdef _WIN32
-  unsigned long v = 1, n = sizeof v;
-  if (RegGetValueA((void*)(uintptr_t)0x80000001, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", 0x10, nullptr, &v, &n) == 0) return v == 0;
+  DWORD v = 1, n = sizeof v;   // windows.h comes in with SDL
+  if (RegGetValueA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS) return v == 0;
   return false;
 #else
   bool dark = false;
