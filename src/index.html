@@ -430,7 +430,7 @@ body.is-playing .np-art{transform:none;box-shadow:0 30px 80px rgba(0,0,0,.5)}
    (mouse, keys, remote, controller) makes the corners slightly rounder, and the same key shape shows when it is off. */
 .np .ib.kk,.np .ib.kk:hover,.tv .np .ib.kk:focus,.tv .np .ib.kk:focus-visible{border-radius:.5rem}
 /* The keys take a pale tint from the cover (set per song); off they are just a tinted icon, on they are a solid key with a dark icon. */
-.np{--kk-rgb:180,187,189;--kk-ink:#222a2d}
+.np{--kk-rgb:180,187,189;--kk-ink:#222a2d;--kk-hi1:199,204,206;--kk-hi2:206,211,213}
 .np .ib.kk,.np .ib.kk.sm{color:rgba(var(--kk-rgb),.92);transition:background .3s ease,color .2s ease}
 .np .ib.kk.on{background:rgba(var(--kk-rgb),.88);color:var(--kk-ink)}
 .np .ib.kk.on:hover{background:rgb(var(--kk-rgb))}
@@ -438,6 +438,13 @@ body.is-playing .np-art{transform:none;box-shadow:0 30px 80px rgba(0,0,0,.5)}
 .tv .np .ib.kk:focus,.tv .np .ib.kk:focus-visible{color:var(--kk-ink)}
 .tv .np .ib.kk.on:focus,.tv .np .ib.kk.on:focus-visible{background:rgb(var(--kk-rgb));color:var(--kk-ink)}
 .tv .np .heart.kk.on:focus,.tv .np .heart.kk.on:focus-visible{color:#ff5468}
+/* Like, Lyrics and Up next: the focus highlight is the cover's tint (40%); switched on it is a brighter, less transparent key (68%, 92% while focused) with a dark icon */
+.tv .np .np-act .ib.kk:focus,.tv .np .np-act .ib.kk:focus-visible{color:rgba(var(--kk-rgb),.92)}
+.np .np-act .ib.kk.on{background:rgba(var(--kk-hi1),.68);color:var(--kk-ink)}
+.np .np-act .ib.kk.on:hover{background:rgba(var(--kk-hi2),.92)}
+.np .np-act .heart.kk.on{color:var(--kk-ink)}
+.tv .np .np-act .ib.kk.on:focus,.tv .np .np-act .ib.kk.on:focus-visible{background:rgba(var(--kk-hi2),.92);color:var(--kk-ink)}
+.tv .np .np-act .heart.kk.on:focus,.tv .np .np-act .heart.kk.on:focus-visible{color:var(--kk-ink)}
 .np .ib.big{width:min(5.4rem,10.5vh);height:min(5.4rem,10.5vh)}
 .np .ib.big svg.i{width:min(4rem,7.8vh);height:min(4rem,7.8vh)}
 .np .ib svg.i{width:1.5rem;height:1.5rem}
@@ -2061,7 +2068,7 @@ function softBackdrop(url) {
    when the server does not allow that, the neutral grey tint stays. */
 function npAccent(url) {
   const root = document.querySelector('.np'); if (!root) return;
-  const reset = () => { root.style.removeProperty('--kk-rgb'); root.style.removeProperty('--kk-ink'); };
+  const reset = () => { root.style.removeProperty('--kk-rgb'); root.style.removeProperty('--kk-ink'); root.style.removeProperty('--kk-hi1'); root.style.removeProperty('--kk-hi2'); };
   reset(); if (!url) return;
   const img = new Image(); img.crossOrigin = 'anonymous';
   img.onload = () => {
@@ -2075,7 +2082,9 @@ function npAccent(url) {
       h *= 60; const l0 = (mx + mn) / 2, s0 = dl < 0.001 ? 0 : dl / (1 - Math.abs(2 * l0 - 1));
       const sat = s0 < 0.1 ? 0.08 : Math.min(0.65, Math.max(0.28, s0));
       const hsl = (L, S) => { const a = S * Math.min(L, 1 - L), f = n => { const k = (n + h / 30) % 12; return L - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)].map(v => Math.round(v * 255)); };
-      root.style.setProperty('--kk-rgb', hsl(0.80, sat).join(','));
+      const base = hsl(0.80, sat), mixw = (m) => base.map(v => Math.round(v + (255 - v) * m)).join(',');
+      root.style.setProperty('--kk-rgb', base.join(','));
+      root.style.setProperty('--kk-hi1', mixw(0.25)); root.style.setProperty('--kk-hi2', mixw(0.35));
       root.style.setProperty('--kk-ink', 'rgb(' + hsl(0.15, Math.min(sat, 0.5)).join(',') + ')');
     } catch (e) {}
   };
