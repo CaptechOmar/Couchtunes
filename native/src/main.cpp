@@ -1352,9 +1352,10 @@ static void npButton(const std::string& key, icons::Id id, int cx, int cy, int b
   if (soft == 2) {   // like the reference player: off = a tinted icon, no background; on = a solid pale key from the cover's colour with a dark icon
     float onA = anim("npon" + key, on);
     bool white = ic.r == 255 && ic.g == 255 && ic.b == 255;
-    if (onA > 0.01f) rr(cx - box / 2, cy - box / 2, box, box, 12, npAcc, (int)(255 * (0.88f + 0.12f * fa) * onA));
-    bool red = ic.r == 255 && ic.g == 84;   // a liked heart keeps the original's red (#ff5468)
-    if (red) iconAlpha = 255; else if (onA > 0.5f || fa > 0.5f) { ic = npInk; iconAlpha = 255; } else { if (white) ic = npAcc; iconAlpha = 235; }
+    // on: the cover's colour, brightened and less transparent than the focus highlight (a bit brighter again while focused), with a dark icon
+    if (onA > 0.01f) { auto mix = [](int a, float m) { return (Uint8)(a + (255 - a) * m); }; float m = 0.25f + 0.10f * fa;
+      rr(cx - box / 2, cy - box / 2, box, box, 12, {mix(npAcc.r, m), mix(npAcc.g, m), mix(npAcc.b, m), 255}, (int)(255 * (0.68f + 0.24f * fa) * onA)); }
+    if (onA > 0.5f) { ic = npInk; iconAlpha = 255; } else { if (white) ic = npAcc; iconAlpha = 235; }
     icon(id, cx, cy, iconSz, ic, iconAlpha); return;
   }
   if (key_ && on) {
@@ -1577,24 +1578,24 @@ static void drawNow(float dt) {
     if (npRow == 1 && npCol >= 0 && npCol < 5) { have = true; tx = (float)cxs[npCol]; ty = ctlY; tw_ = th_ = (float)bs[npCol].box; keyOn = bs[npCol].key && bs[npCol].on; }
     else if (npRow == 2 && npCol2 >= 0 && npCol2 < 3) { have = true; tx = (float)axs[npCol2]; ty = actY; tw_ = th_ = 50; keyOn = (npCol2 == 0 && s->starred) || (npCol2 == 1 && npMode == 2) || (npCol2 == 2 && npMode == 1); }
     // water-drop: the highlight on the button we left shrinks away while a new one swells on the button we land on
-    static float cur[4] = {0, 0, 0, 0}, prv[4] = {0, 0, 0, 0}; static int curId = -2; static bool curShow = false, prvShow = false; static int curAl = 56, prvAl = 56; static float prog = 1;
+    static SDL_Color curC{255, 255, 255, 255}, prvC{255, 255, 255, 255}; static float cur[4] = {0, 0, 0, 0}, prv[4] = {0, 0, 0, 0}; static int curId = -2; static bool curShow = false, prvShow = false; static int curAl = 56, prvAl = 56; static float prog = 1;
     int id = have ? npRow * 10 + (npRow == 1 ? npCol : npCol2) : -1;
     bool show = have && !keyOn;
     if (id != curId) {
       for (int i = 0; i < 4; i++) prv[i] = cur[i];
-      prvShow = curShow; prvAl = curAl; curId = id; prog = 0;
+      prvShow = curShow; prvAl = curAl; prvC = curC; curId = id; prog = 0;
     }
     curAl = (npRow == 2 || (s->radio && npRow == 1 && npCol == 0)) ? 102 : 56;   // like, lyrics and Up next: a 40% highlight
     if (have) { cur[0] = tx; cur[1] = ty; cur[2] = tw_; cur[3] = th_; }
-    curShow = show;
+    curShow = show; curC = npRow == 2 ? npAcc : SDL_Color{255, 255, 255, 255};   // like, lyrics and Up next: the highlight takes the cover's colour
     prog = std::min(1.f, prog + std::min(dt, 0.05f) / 0.30f);
     float e1 = 1.f - powf(1.f - prog, 3.f), e0 = 1.f - e1;
-    auto drop = [&](float* r, float sc, int al) {
+    auto drop = [&](float* r, float sc, int al, SDL_Color col) {
       float w = r[2] * sc, h = r[3] * sc; if (w < 2 || al <= 0) return;
-      rr((int)(r[0] - w / 2), (int)(r[1] - h / 2), (int)w, (int)h, (int)(0.2f * std::min(w, h)), white, al);
+      rr((int)(r[0] - w / 2), (int)(r[1] - h / 2), (int)w, (int)h, (int)(0.2f * std::min(w, h)), col, al);
     };
-    if (prvShow && prog < 1.f) drop(prv, e0 * e0 * (3 - 2 * e0), prvAl);
-    if (curShow) drop(cur, e1, curAl);
+    if (prvShow && prog < 1.f) drop(prv, e0 * e0 * (3 - 2 * e0), prvAl, prvC);
+    if (curShow) drop(cur, e1, curAl, curC);
   }
   for (int i = 0; i < 5; i++) {
     int x = cxs[i]; if (s->radio && i == 4) continue;
@@ -2922,7 +2923,8 @@ int main(int argc, char** argv) {
       else if (s == "OK") doCmd(Cmd::Ok); else if (s == "B") doCmd(Cmd::Back);
       else if (s.rfind("TAB", 0) == 0) { pages.clear(); setTab(atoi(s.c_str() + 3)); navSel = tab; inNav = false; }
       else if (s == "NAV") inNav = true;
-      else if (s == "PLAY") { Song t; t.id = "x1"; t.title = "t"; t.duration = 60; player.play({t}, 0); }
+      else if (s == "PLAY") { Song t; t.id = "x1"; t.title = "Test song"; t.artist = "Artist"; t.cover = "al3"; t.albumId = "al3"; t.duration = 60; player.play({t}, 0); }
+      else if (s == "NP") doCmd(Cmd::Red);
       else if (s == "SEEK") player.seekBy(20); else if (s == "PAUSE") player.toggle();
       else if (s == "LOG") fprintf(stderr, "LOG t=%u playing=%d flac=%d loading=%d el=%.1f err=%s\n", SDL_GetTicks(), (int)player.playing, (int)player.flacOn, (int)player.loading, player.elapsed(), player.error.c_str());
       else if (s == "WAIT") SDL_Delay(getenv("WAITMS") ? atoi(getenv("WAITMS")) : 150);
