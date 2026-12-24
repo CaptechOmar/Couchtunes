@@ -83,7 +83,7 @@ Download the latest files from the [Releases](../../releases) page.
 | Windows, native (lightweight) | `Couchtunes-Native-*-windows-x64.zip` | The same native build. Unzip it and run `Couchtunes-Native.exe`; the DLLs it needs are in the folder |
 | **Any browser** | `src/index.html` | Open it, or add `?tv` for the TV layout. The server must allow cross-origin requests |
 
-The Electron desktop apps start full screen; the native desktop builds start in a window. Press `F11` to toggle it, and `Esc` on the first page to get the Quit prompt.
+The desktop apps (Electron and native) start full screen without a title bar; the native ones also accept `--windowed`. Press `F11` to toggle it, and `Esc` on the first page to get the Quit prompt.
 
 Sign in with your server address, user name and password. For a server behind HTTPS, use the full address, for example `https://music.example.com`.
 
