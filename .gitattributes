@@ -1,0 +1,5 @@
+# Language statistics on GitHub: the two third-party decoders are plain C and would otherwise outweigh the app's own C++
+native/src/dr_flac.h linguist-vendored
+native/src/minimp3.h linguist-vendored
+# the app's own headers are C++
+native/src/*.h linguist-language=C++
