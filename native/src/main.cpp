@@ -2605,7 +2605,8 @@ static void drawKeys(float dt) {
 #ifndef COUCHTUNES_WEBOS
   drawText(F(18, 0), "Keyboard: K or Ctrl+Space play / pause, , or Ctrl+Left previous song, . or Ctrl+Right next song, N or Ctrl+Enter Now Playing, Left / Right on the seek bar skip, arrows move, Enter chooses, Esc goes back, F11 full screen, ? or F1 this window. The Ctrl shortcuts also work while you type. Media keys work too.", px + 44, ny - 6, TH.fg2, pw - 88, 0, a);
 #else
-  drawText(F(18, 0), "The colored buttons work on every page. Press Up here to show or hide a performance readout. If a button does nothing, check what the TV reports for it: " + (lastKeyDbg.empty() ? std::string("press it now") : lastKeyDbg) + (lastEvDbg.empty() ? std::string() : "  |  other: " + lastEvDbg), px + 44, ny - 6, TH.fg2, pw - 88, 0, a);
+  drawText(F(18, 0), "The colored buttons work on every page. Press Up here to show or hide a performance readout.", px + 44, ny - 28, TH.fg2, pw - 88, 0, a);
+  drawText(F(18, 0), "Last button the TV sent: " + (lastKeyDbg.empty() ? std::string("press one now") : lastKeyDbg) + (lastEvDbg.empty() ? std::string() : "  |  other: " + lastEvDbg), px + 44, ny - 2, TH.fg2, pw - 88, 0, a);
 #endif
   modalBtn(px + 44, py + ph - 36 - 69, pw - 88, 69, "Done", keysOpen, "keysdone", e);
   addHit(px + 44, py + ph - 36 - 69, pw - 88, 69, [] {});
