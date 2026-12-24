@@ -1355,7 +1355,7 @@ static void npButton(const std::string& key, icons::Id id, int cx, int cy, int b
     // on: the cover's colour, brightened and less transparent than the focus highlight (a bit brighter again while focused), with a dark icon
     if (onA > 0.01f) { auto mix = [](int a, float m) { return (Uint8)(a + (255 - a) * m); }; float m = 0.25f + 0.10f * fa;
       rr(cx - box / 2, cy - box / 2, box, box, 12, {mix(npAcc.r, m), mix(npAcc.g, m), mix(npAcc.b, m), 255}, (int)(255 * (0.68f + 0.24f * fa) * onA)); }
-    if (onA > 0.5f) { ic = npInk; iconAlpha = 255; } else { if (white) ic = npAcc; iconAlpha = 235; }
+    if (onA > 0.5f || fa > 0.5f) { ic = npInk; iconAlpha = 255; } else { if (white) ic = npAcc; iconAlpha = 235; }   // dark icon when active or focused
     icon(id, cx, cy, iconSz, ic, iconAlpha); return;
   }
   if (key_ && on) {
@@ -2948,6 +2948,19 @@ int main(int argc, char** argv) {
           if (n.radio) continue; if (d) askCover(n.cover, 641, false); lyAsk(n.id, n.artist, n.title); } } }
     bool idleNow = signedIn && !loginOpen && frameNo > 60 && coversPending.load() == 0;   // extra preparation only once the covers on screen have arrived
     if (idleNow) prewarm();
+    if (idleNow && frameNo % 2 == 1) {   // the lyrics of the playing song: build the layout and render the lines near the current one, so opening the lyrics view does not stall
+      const Song* cs = player.cur(); auto it = cs && !cs->radio ? lyrics.find(cs->id) : lyrics.end();
+      if (it != lyrics.end() && it->second.state == 2 && !it->second.lines.empty()) {
+        if (lyv.id != cs->id) lyBuild(*cs, it->second);
+        else {
+          const Lyr& L = it->second; double tt = player.elapsed() + L.offset; int cur = 0;
+          if (L.synced) { for (int i = 0; i < (int)L.lines.size(); i++) if (L.lines[i].t <= tt) cur = i; else break; }
+          Font* lf = F(37, 2); int made = 0;
+          for (auto& r : lyv.rows) { if (made >= 2) break; if (r.kind != 0 || r.i < cur - 3 || r.i > cur + 9) continue;
+            for (auto& w : r.wrap) { size_t b0 = textCache.size(); text(lf, w, SDL_Color{255, 255, 255, 255}, 0); if (textCache.size() != b0) made++; } }
+        }
+      }
+    }
     if (idleNow && frameNo % 2 == 0) {   // render the card texts of every row ahead of time (shaping Arabic and Latin text is slow on the TV), a few per frame
       int budget = 3; Font* ft = F(22, 0); Font* fs = F(20, 0); Font* fr = F(30, 2);
       for (auto& row : rows) { if (budget <= 0) break; size_t b0 = textCache.size(); text(fr, row.title, TH.fg, 0); if (textCache.size() != b0) budget--;
