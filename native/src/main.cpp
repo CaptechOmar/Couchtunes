@@ -1654,7 +1654,8 @@ static std::string lastKey;
 static Cmd cmdOf(const SDL_Keysym& k) {
   lastKey = std::string(SDL_GetKeyName(k.sym)) + " (" + std::to_string((int)k.sym) + ")";
   if (k.scancode == SDL_SCANCODE_AC_BACK || (int)k.scancode == 482) return Cmd::Back;
-  { int sc = (int)k.scancode; if (sc == 486 || sc == 398 || sc == 403 || sc == 424) return Cmd::Red; if (sc == 487 || sc == 399 || sc == 404 || sc == 425) return Cmd::PlayPause;
+  { int sc = (int)k.scancode; if (sc == 402) return Cmd::Next; if (sc == 403) return Cmd::Prev;   // CH+ / CH- on the TV remote
+    if (sc == 486 || sc == 398 || sc == 424) return Cmd::Red; if (sc == 487 || sc == 399 || sc == 404 || sc == 425) return Cmd::PlayPause;
     if (sc == 488 || sc == 400 || sc == 405 || sc == 426) return Cmd::Prev; if (sc == 489 || sc == 401 || sc == 406 || sc == 427) return Cmd::Next;
     if (sc == 428 || sc == 813) return Cmd::Prev; if (sc == 814) return Cmd::Next; }   // channel down (CH+ is 427 above)
   switch (k.sym) {
@@ -1662,8 +1663,8 @@ static Cmd cmdOf(const SDL_Keysym& k) {
     case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SELECT: return Cmd::Ok;
     case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_AC_BACK: case 461: return Cmd::Back;
     case SDLK_SPACE: case SDLK_AUDIOPLAY: case SDLK_MEDIASELECT: return Cmd::PlayPause;
-    case SDLK_AUDIONEXT: case SDLK_AUDIOFASTFORWARD: case SDLK_PAGEUP: case 427: case 814: return Cmd::Next;   // the remote's CH+ / CH- act as next / previous
-    case SDLK_AUDIOPREV: case SDLK_AUDIOREWIND: case SDLK_PAGEDOWN: case 428: case 813: return Cmd::Prev;
+    case SDLK_AUDIONEXT: case SDLK_AUDIOFASTFORWARD: case SDLK_PAGEUP: case 427: case 814: case 402: return Cmd::Next;   // the remote's CH+ / CH- act as next / previous
+    case SDLK_AUDIOPREV: case SDLK_AUDIOREWIND: case SDLK_PAGEDOWN: case 428: case 813: case 403: return Cmd::Prev;
     default: break;
   }
   return Cmd::None;
