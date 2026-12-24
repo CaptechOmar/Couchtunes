@@ -1655,7 +1655,7 @@ static std::string lastKey;
 static Cmd cmdOf(const SDL_Keysym& k) {
   lastKey = std::string(SDL_GetKeyName(k.sym)) + " (" + std::to_string((int)k.sym) + ")";
   if (k.scancode == SDL_SCANCODE_AC_BACK || (int)k.scancode == 482) return Cmd::Back;
-  { int sc = (int)k.scancode; if (sc == 402) return Cmd::Next; if (sc == 403) return Cmd::Prev;   // CH+ / CH- on the TV remote
+  { int sc = (int)k.scancode; if (sc == 402 || sc == 480) return Cmd::Next; if (sc == 403 || sc == 481) return Cmd::Prev;   // CH+ / CH- on the TV remote (480 / 481 on the LG remote)
     if (sc == 486 || sc == 398 || sc == 424) return Cmd::Red; if (sc == 487 || sc == 399 || sc == 404 || sc == 425) return Cmd::PlayPause;
     if (sc == 488 || sc == 400 || sc == 405 || sc == 426) return Cmd::Prev; if (sc == 489 || sc == 401 || sc == 406 || sc == 427) return Cmd::Next;
     if (sc == 428 || sc == 813) return Cmd::Prev; if (sc == 814) return Cmd::Next; }   // channel down (CH+ is 427 above)
