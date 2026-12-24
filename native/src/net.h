@@ -3,6 +3,9 @@
 #include <SDL.h>
 #include <curl/curl.h>
 #include <atomic>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <cstdint>
 #include <fstream>
 #include <sstream>
@@ -129,6 +132,42 @@ static bool httpGet(const std::string& url, std::string& out, long* code = nullp
   if (code) *code = hc;
   curl_easy_cleanup(c);
   return rc == CURLE_OK && hc >= 200 && hc < 300;
+}
+
+// A download that can be read while it is still arriving (used to start FLAC playback early)
+struct ByteStream {
+  std::mutex m; std::string buf;
+  std::atomic<bool> done{false}, failed{false}, abort{false}; std::atomic<long> code{0}; std::atomic<long long> total{0}; CURL* curl = nullptr;
+  size_t size() { std::lock_guard<std::mutex> g(m); return buf.size(); }
+};
+static size_t streamWrite(char* p, size_t sz, size_t n, void* ud) {
+  ByteStream* s = (ByteStream*)ud; if (s->abort) return 0;
+  if (!s->total && s->curl) { curl_off_t cl = -1; curl_easy_getinfo(s->curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl); if (cl > 0) s->total = cl; }
+  std::lock_guard<std::mutex> g(s->m); s->buf.append(p, sz * n); return sz * n;
+}
+static void httpStream(const std::string& url, std::shared_ptr<ByteStream> s) {
+  CURL* c = curl_easy_init();
+  if (!c) { s->failed = true; s->done = true; return; }
+  s->curl = c;
+  curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+  curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, streamWrite);
+  curl_easy_setopt(c, CURLOPT_WRITEDATA, s.get());
+  curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
+  curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
+  curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
+  curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
+  curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+  if (cfg.insecure) { curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 0L); curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 0L); }
+  else {
+    for (const char* ca : {"/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-bundle.crt", "/etc/pki/tls/certs/ca-bundle.crt"}) {
+      FILE* f = fopen(ca, "r"); if (f) { fclose(f); curl_easy_setopt(c, CURLOPT_CAINFO, ca); break; }
+    }
+  }
+  CURLcode rc = curl_easy_perform(c);
+  long hc = 0; curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &hc);
+  s->code = hc; if (rc != CURLE_OK) s->failed = true;
+  s->curl = nullptr; curl_easy_cleanup(c); s->done = true;
 }
 
 static J apiCall(const std::string& method, const std::string& extra, std::string* err) {

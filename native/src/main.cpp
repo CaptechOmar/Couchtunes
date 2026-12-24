@@ -519,6 +519,7 @@ static int setQuality = 320, setSkipB = 10, setSkipF = 10;   // streaming bitrat
 struct Player {
   std::vector<Song> queue, orig; int idx = -1;
   Mix_Music* mus = nullptr; std::string data; RadioStream radio; bool radioOn = false;
+  std::shared_ptr<ByteStream> ps; int psTok = 0, psI = 0; std::string psId; size_t psTry = 0;   // an original-quality song that is still downloading
   FlacTrack flac; bool flacOn = false;   // FLAC is decoded here (see flac.h) because the TV's SDL_mixer cannot
   bool scrobbled = false;
   bool loading = false, playing = false, paused = false, shuffle = false; int repeat = 0;   // 0 off, 1 all, 2 one
@@ -532,7 +533,7 @@ struct Player {
     Uint32 now = paused ? pausedAt : SDL_GetTicks();
     return (now - startedAt - pausedTotal) / 1000.0;
   }
-  void stopMusic() { if (radioOn) { radio.stop(); radioOn = false; } if (flacOn) { flac.close(); flacOn = false; } if (mus) { Mix_HaltMusic(); Mix_FreeMusic(mus); mus = nullptr; } data.clear(); playing = paused = false; }
+  void stopMusic() { if (ps) { ps->abort = true; ps.reset(); } if (radioOn) { radio.stop(); radioOn = false; } if (flacOn) { flac.close(); flacOn = false; } if (mus) { Mix_HaltMusic(); Mix_FreeMusic(mus); mus = nullptr; } data.clear(); playing = paused = false; }
   void play(const std::vector<Song>& q, int i, bool shuf = false) {
     orig = q; queue = q; shuffle = false;
     if (shuf) { setShuffle(true, i); i = 0; }
@@ -561,6 +562,12 @@ struct Player {
     if (queue[i].radio) { loading = false; radioOn = true; radio.start(queue[i].stream, cfg.insecure); playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; return; }
     if (!forceMp3 && preState == 2 && preId == id) {   // the next song was already downloaded while the last one played
       std::string body = std::move(preData); preData.clear(); preState = 0; preId.clear(); finish(my, true, 200, i, false, id, std::move(body)); return;
+    }
+    if (setQuality == 0 && !forceMp3) {   // original quality: download on its own thread so a FLAC can start playing before it is complete
+      ps = std::make_shared<ByteStream>(); psTok = my; psI = i; psId = id; psTry = 0;
+      std::string url = apiUrl("stream", "id=" + urlEnc(id) + "&format=raw"); auto sp = ps;
+      std::thread([url, sp] { httpStream(url, sp); }).detach();
+      return;
     }
     pool.push([this, my, id, i, forceMp3] {
       std::string body; long code = 0;
@@ -604,7 +611,26 @@ struct Player {
   static void scrobble(const std::string& id, bool submission) {
     pool.push([id, submission] { std::string err; apiCall("scrobble", "id=" + urlEnc(id) + (submission ? "&submission=true" : "&submission=false"), &err); });
   }
+  void pollStream() {
+    if (!ps) return;
+    if (psTok != token) { ps->abort = true; ps.reset(); return; }
+    auto s = ps; bool done = s->done; size_t n = s->size();
+    if (done && s->failed) { ps.reset(); finish(psTok, false, s->code, psI, false, psId, std::string()); return; }
+    bool isFlac = false;
+    if (n >= 4) { std::lock_guard<std::mutex> g(s->m); isFlac = s->buf.compare(0, 4, "fLaC") == 0; }
+    if (isFlac && (done || n >= psTry + 512 * 1024) && (n >= 512 * 1024 || done)) {
+      psTry = n;
+      if (flac.openStream(s)) {   // the header is in; playback begins while the rest downloads
+        ps.reset(); loading = false; flacOn = true; playing = true; paused = false; startedAt = SDL_GetTicks(); pausedTotal = 0; scrobbled = false; scrobble(psId, false); return;
+      }
+    }
+    if (done) {   // not FLAC (or unreadable): continue as before with the complete body
+      std::string body; { std::lock_guard<std::mutex> g(s->m); body = std::move(s->buf); }
+      ps.reset(); finish(psTok, true, 200, psI, false, psId, std::move(body));
+    }
+  }
   void update() {
+    pollStream();
     if (!radioOn && playing && !paused && !scrobbled && idx >= 0 && idx < (int)queue.size()) {   // counted as played after half the song (at most 4 minutes) and at least 15 seconds, like the original
       double e = elapsed(), d = queue[idx].duration; if (e > 15 && e > std::min(d * 0.5, 240.0)) { scrobbled = true; scrobble(queue[idx].id, true); }
     }
@@ -630,7 +656,7 @@ struct Player {
   void seekBy(double d) {
     if (!playing || (!mus && !flacOn) || radioOn) return;
     double pos = std::max(0.0, elapsed() + d); const Song* c = cur(); if (c && c->duration && pos > c->duration - 1) pos = c->duration - 1;
-    if (flacOn ? (flac.seek(pos), true) : Mix_SetMusicPosition(pos) == 0) {
+    if (flacOn ? flac.seek(pos) : Mix_SetMusicPosition(pos) == 0) {
       Uint32 now = SDL_GetTicks(); pausedTotal = 0; startedAt = now - (Uint32)(pos * 1000); pausedAt = now;
     }
   }
@@ -1630,14 +1656,14 @@ static Cmd cmdOf(const SDL_Keysym& k) {
   if (k.scancode == SDL_SCANCODE_AC_BACK || (int)k.scancode == 482) return Cmd::Back;
   { int sc = (int)k.scancode; if (sc == 486 || sc == 398 || sc == 403 || sc == 424) return Cmd::Red; if (sc == 487 || sc == 399 || sc == 404 || sc == 425) return Cmd::PlayPause;
     if (sc == 488 || sc == 400 || sc == 405 || sc == 426) return Cmd::Prev; if (sc == 489 || sc == 401 || sc == 406 || sc == 427) return Cmd::Next;
-    if (sc == 428) return Cmd::Prev; }   // channel down (CH+ is 427 above)
+    if (sc == 428 || sc == 813) return Cmd::Prev; if (sc == 814) return Cmd::Next; }   // channel down (CH+ is 427 above)
   switch (k.sym) {
     case SDLK_LEFT: return Cmd::Left; case SDLK_RIGHT: return Cmd::Right; case SDLK_UP: return Cmd::Up; case SDLK_DOWN: return Cmd::Down;
     case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SELECT: return Cmd::Ok;
     case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_AC_BACK: case 461: return Cmd::Back;
     case SDLK_SPACE: case SDLK_AUDIOPLAY: case SDLK_MEDIASELECT: return Cmd::PlayPause;
-    case SDLK_AUDIONEXT: case SDLK_AUDIOFASTFORWARD: case SDLK_PAGEUP: case 427: return Cmd::Next;   // the remote's CH+ / CH- act as next / previous
-    case SDLK_AUDIOPREV: case SDLK_AUDIOREWIND: case SDLK_PAGEDOWN: case 428: return Cmd::Prev;
+    case SDLK_AUDIONEXT: case SDLK_AUDIOFASTFORWARD: case SDLK_PAGEUP: case 427: case 814: return Cmd::Next;   // the remote's CH+ / CH- act as next / previous
+    case SDLK_AUDIOPREV: case SDLK_AUDIOREWIND: case SDLK_PAGEDOWN: case 428: case 813: return Cmd::Prev;
     default: break;
   }
   return Cmd::None;
@@ -2895,6 +2921,9 @@ int main(int argc, char** argv) {
       else if (s == "OK") doCmd(Cmd::Ok); else if (s == "B") doCmd(Cmd::Back);
       else if (s.rfind("TAB", 0) == 0) { pages.clear(); setTab(atoi(s.c_str() + 3)); navSel = tab; inNav = false; }
       else if (s == "NAV") inNav = true;
+      else if (s == "PLAY") { Song t; t.id = "x1"; t.title = "t"; t.duration = 60; player.play({t}, 0); }
+      else if (s == "SEEK") player.seekBy(20); else if (s == "PAUSE") player.toggle();
+      else if (s == "LOG") fprintf(stderr, "LOG t=%u playing=%d flac=%d loading=%d el=%.1f err=%s\n", SDL_GetTicks(), (int)player.playing, (int)player.flacOn, (int)player.loading, player.elapsed(), player.error.c_str());
       else if (s == "WAIT") SDL_Delay(getenv("WAITMS") ? atoi(getenv("WAITMS")) : 150);
       else if (s == "KEYS") { keysOpen = true; }
 #ifndef COUCHTUNES_WEBOS
