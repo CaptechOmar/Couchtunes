@@ -73,17 +73,16 @@ Download the latest files from the [Releases](../../releases) page.
 | --- | --- | --- |
 | **LG webOS TV** | `com.cadence.navidrome_*_all.ipk` | Needs a TV in developer mode or rooted with the Homebrew Channel. `ares-install --device <tv> com.cadence.navidrome_*_all.ipk` |
 | **LG webOS (Homebrew Channel)** | repository link | In Homebrew Channel: Settings, Add repository, then paste `https://captechomar.github.io/Couchtunes/apps.json` |
-| **Linux (any)** | `Couchtunes-*-linux-x86_64.AppImage` | `chmod +x` it and run it. It carries update information, so [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) (or AppImageUpdate) can update it for you |
+| **Linux (any)** | `Couchtunes-*-linux-x86_64.AppImage` | The native (C++/SDL2) build. `chmod +x` it and run it. It carries update information, so [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) (or AppImageUpdate) can update it for you |
 | **Linux (FlatPark)** | [Couchtunes on FlatPark](https://flatpark.org/apps/io.github.captechomar.Couchtunes/) | Add the [FlatPark remote](https://flatpark.org/docs/users/setup/), then `flatpak install flatpark io.github.captechomar.Couchtunes`, or press Install on the app page. |
 | **Linux (Flatpak)** | [`couchtunes.flatpakref`](https://captechomar.github.io/Couchtunes/flatpak/couchtunes.flatpakref) | `flatpak install --user https://captechomar.github.io/Couchtunes/flatpak/couchtunes.flatpakref`. After that, updates come with `flatpak update` or your software center. |
 | Linux (Flatpak beta) | [`couchtunes-beta.flatpakref`](https://captechomar.github.io/Couchtunes/flatpak/couchtunes-beta.flatpakref) | `flatpak install --user https://captechomar.github.io/Couchtunes/flatpak/couchtunes-beta.flatpakref`. Gets the pre-releases. Start it with `flatpak run io.github.captechomar.Couchtunes//beta`. |
 | Linux (Flatpak file) | `Couchtunes.flatpak` | `flatpak install --user ./Couchtunes.flatpak` (no automatic updates) |
-| **Windows** | `Couchtunes-*-windows-portable.exe` | Run it. No installer, and nothing is written outside its own settings folder |
-| Linux, native (lightweight) | `Couchtunes-Native-*-linux-x86_64.AppImage`, `Couchtunes-Native.flatpak`, or the `.tar.gz` | The C++/SDL2 build, no browser engine inside (the same app as on the TV). AppImage: `chmod +x` and run. Flatpak: `flatpak install --user ./Couchtunes-Native.flatpak`. The tarball needs SDL2, SDL2_image, SDL2_mixer, curl, freetype and harfbuzz from your distro |
-| Windows, native (lightweight) | `Couchtunes-Native-*-windows-x64.zip` | The same native build. Unzip it and run `Couchtunes-Native.exe`; the DLLs it needs are in the folder |
+| **Windows** | `Couchtunes-*-windows-x64.zip` | Unzip it and run `Couchtunes.exe`; the DLLs it needs are in the folder. Nothing is installed |
+| Linux (tarball) | `Couchtunes-*-linux-x86_64.tar.gz` | Needs SDL2, SDL2_image, SDL2_mixer, curl, freetype and harfbuzz from your distro |
 | **Any browser** | `src/index.html` | Open it, or add `?tv` for the TV layout. The server must allow cross-origin requests |
 
-The desktop apps (Electron and native) start full screen without a title bar; the native ones also accept `--windowed`. Press `F11` to toggle it, and `Esc` on the first page to get the Quit prompt.
+The desktop apps start full screen without a title bar; use `--windowed` for a normal window. Press `F11` to toggle it, and `Esc` on the first page to get the Quit prompt.
 
 Sign in with your server address, user name and password. For a server behind HTTPS, use the full address, for example `https://music.example.com`.
 

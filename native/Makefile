@@ -16,13 +16,18 @@ else
   LIBS = $(shell pkg-config --libs sdl2 SDL2_image SDL2_mixer libcurl freetype2 harfbuzz) -lpthread
   ifeq ($(OS),Windows_NT)
     LIBS += -ladvapi32
+    WINRES = $(OUT)/res.o      # the exe's own icon
   endif
 endif
 
 HB ?= third_party/harfbuzz
-$(OUT)/couchtunes-native: $(SRC) src/json.h src/shape.h $(HBOBJ)
+$(OUT)/couchtunes-native: $(SRC) src/json.h src/shape.h $(HBOBJ) $(WINRES)
 	@mkdir -p $(OUT)
-	$(CXX) $(CXXFLAGS) $(SRC) $(HBOBJ) -o $@ $(LDFLAGS) $(LIBS)
+	$(CXX) $(CXXFLAGS) $(SRC) $(HBOBJ) $(WINRES) -o $@ $(LDFLAGS) $(LIBS)
+
+$(OUT)/res.o: res.rc assets/icon.ico
+	@mkdir -p $(OUT)
+	windres res.rc -O coff -o $@
 
 $(OUT)/harfbuzz.o: $(HB)/src/harfbuzz.cc
 	@mkdir -p $(OUT)

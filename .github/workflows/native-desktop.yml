@@ -2,7 +2,7 @@ name: Native app (Linux and Windows)
 on:
   push:
     branches: [native, main]
-    paths: ['native/**', '.github/workflows/native-desktop.yml']
+    paths: ['native/**', 'flatpak/**', 'scripts/render-native-flatpak.sh', '.github/workflows/native-desktop.yml']
   workflow_dispatch:
   workflow_call:      # the release workflow runs these same jobs on a tag
 permissions:
@@ -22,21 +22,21 @@ jobs:
       - name: Package
         run: |
           set -e
-          VER="${GITHUB_REF_NAME:-dev}"
-          D="couchtunes-native"
+          VER="$(echo "${GITHUB_REF_NAME:-dev}" | sed "s/^v//")"
+          D="couchtunes"
           mkdir -p "$D"
           cp native/build/couchtunes-native "$D/"
           cp native/assets/*.ttf native/assets/*.png "$D/"
           cat > "$D/README.txt" <<'EOT'
-          Couchtunes Native (Linux, x86_64)
+          Couchtunes (Linux, x86_64)
           Run ./couchtunes-native. F11 toggles full screen. Esc on the first page opens the Quit prompt.
           Needs these system libraries (Ubuntu/Debian names): libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libcurl4 libfreetype6 libharfbuzz0b
           Fedora: SDL2 SDL2_image SDL2_mixer libcurl freetype harfbuzz
           EOT
           sed -i 's/^          //' "$D/README.txt"
-          tar czf "Couchtunes-Native-$VER-linux-x86_64.tar.gz" "$D"
+          tar czf "Couchtunes-$VER-linux-x86_64.tar.gz" "$D"
       - uses: actions/upload-artifact@v4
-        with: { name: native-linux, path: 'Couchtunes-Native-*-linux-x86_64.tar.gz' }
+        with: { name: native-linux, path: 'Couchtunes-*-linux-x86_64.tar.gz' }
 
   native-windows:
     runs-on: windows-latest
@@ -66,16 +66,16 @@ jobs:
       - name: Package (the exe, the DLLs it needs, fonts)
         run: |
           set -e
-          VER="${GITHUB_REF_NAME:-dev}"
-          D="Couchtunes-Native"
+          VER="$(echo "${GITHUB_REF_NAME:-dev}" | sed "s/^v//")"
+          D="Couchtunes"
           mkdir -p "$D"
-          cp native/build/couchtunes-native.exe "$D/Couchtunes-Native.exe"
+          cp native/build/couchtunes-native.exe "$D/Couchtunes.exe"
           cp native/assets/*.ttf native/assets/*.png "$D/"
           ldd native/build/couchtunes-native.exe | awk '/ucrt64/ {print $3}' | sort -u | xargs -I{} cp {} "$D/"
-          zip -r "Couchtunes-Native-$VER-windows-x64.zip" "$D"
+          zip -r "Couchtunes-$VER-windows-x64.zip" "$D"
           ls -la "$D"
       - uses: actions/upload-artifact@v4
-        with: { name: native-windows, path: 'Couchtunes-Native-*-windows-x64.zip' }
+        with: { name: native-windows, path: 'Couchtunes-*-windows-x64.zip' }
 
   native-appimage:
     runs-on: ubuntu-22.04      # an older glibc, so the AppImage runs on more systems
@@ -84,7 +84,7 @@ jobs:
       - name: Build tools and libraries
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq g++ make pkg-config libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libcurl4-openssl-dev libfreetype-dev libharfbuzz-dev desktop-file-utils
+          sudo apt-get install -y -qq g++ make pkg-config libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libcurl4-openssl-dev libfreetype-dev libharfbuzz-dev desktop-file-utils zsync
       - name: Build
         working-directory: native
         run: make
@@ -98,18 +98,23 @@ jobs:
         run: |
           set -e
           export APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64
-          VER="${GITHUB_REF_NAME:-dev}"
+          VER="$(echo "${GITHUB_REF_NAME:-dev}" | sed "s/^v//")"
           mkdir -p AppDir/usr/bin
           cp native/build/couchtunes-native AppDir/usr/bin/
           cp native/assets/*.ttf native/assets/*.png AppDir/usr/bin/
-          cp flatpak/native/io.github.captechomar.CouchtunesNative.desktop couchtunes-native.desktop
-          sed -i 's/^Icon=.*/Icon=couchtunes-native/' couchtunes-native.desktop
-          cp flatpak/native/icon-128.png couchtunes-native.png
-          ./linuxdeploy --appdir AppDir -e AppDir/usr/bin/couchtunes-native -d couchtunes-native.desktop -i couchtunes-native.png
-          ./appimagetool AppDir "Couchtunes-Native-$VER-linux-x86_64.AppImage"
-          ls -la *.AppImage
+          # the same name, icon and app description as the earlier Electron AppImage, so Gear Lever and AppImageUpdate offer this one as its update
+          APP_ID=io.github.captechomar.Couchtunes
+          sed -e "s/@APP_ID@/couchtunes/g" -e "s/^Exec=.*/Exec=couchtunes-native/" flatpak/native/couchtunes-native.desktop > couchtunes.desktop
+          cp flatpak/couchtunes-256.png couchtunes.png
+          ./linuxdeploy --appdir AppDir -e AppDir/usr/bin/couchtunes-native -d couchtunes.desktop -i couchtunes.png
+          mkdir -p AppDir/usr/share/metainfo
+          sed -e "s/@APP_ID@/${APP_ID}/g" -e "s/@OWNER@/captechomar/g" -e 's#<launchable type="desktop-id">[^<]*</launchable>#<launchable type="desktop-id">couchtunes.desktop</launchable>#' flatpak/couchtunes.metainfo.xml > "AppDir/usr/share/metainfo/${APP_ID}.appdata.xml"
+          # "latest" means the newest full release on GitHub: pre-releases are never offered as updates
+          INFO="gh-releases-zsync|${GITHUB_REPOSITORY_OWNER}|${GITHUB_REPOSITORY#*/}|latest|Couchtunes-*-linux-x86_64.AppImage.zsync"
+          ./appimagetool --no-appstream -u "$INFO" AppDir "Couchtunes-$VER-linux-x86_64.AppImage"
+          ls -la Couchtunes-*
       - uses: actions/upload-artifact@v4
-        with: { name: native-appimage, path: 'Couchtunes-Native-*-linux-x86_64.AppImage' }
+        with: { name: native-appimage, path: 'Couchtunes-*-linux-x86_64.AppImage*' }
 
   native-flatpak:
     runs-on: ubuntu-latest
@@ -118,10 +123,17 @@ jobs:
       options: --privileged
     steps:
       - uses: actions/checkout@v4
+      - name: Fill in the app id (the one the Electron Flatpak used)
+        id: render
+        run: |
+          BRANCH=master; case "${GITHUB_REF_NAME}" in v*-*) BRANCH=beta;; esac   # pre-releases go to the beta channel
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "manifest=$(scripts/render-native-flatpak.sh "${GITHUB_REPOSITORY_OWNER}" "$BRANCH")" >> "$GITHUB_OUTPUT"
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
-          bundle: Couchtunes-Native.flatpak
-          manifest-path: flatpak/native/io.github.captechomar.CouchtunesNative.yml
+          bundle: Couchtunes.flatpak
+          branch: ${{ steps.render.outputs.branch }}
+          manifest-path: ${{ steps.render.outputs.manifest }}
           cache-key: flatpak-native-${{ github.sha }}
       - uses: actions/upload-artifact@v4
-        with: { name: native-flatpak, path: Couchtunes-Native.flatpak }
+        with: { name: native-flatpak, path: Couchtunes.flatpak }

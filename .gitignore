@@ -2,6 +2,7 @@ node_modules
 dist/
 desktop/app/
 flatpak/out/
+flatpak/native/out/
 flatpak/build/
 flatpak/repo/
 .flatpak-builder/

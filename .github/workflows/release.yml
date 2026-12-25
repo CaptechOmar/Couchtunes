@@ -21,79 +21,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: webos, path: dist/webos/*.ipk }
 
-  linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm install
-        working-directory: desktop
-      - run: npm run dist:linux
-        working-directory: desktop
-      - name: Make the AppImage self-updating (Gear Lever) and create its .zsync file
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq zsync
-          scripts/make-zsync.sh desktop/dist/*.AppImage "${{ github.repository_owner }}" "${{ github.event.repository.name }}"
-      - name: Keep the unpacked app (with its permissions) for the Flatpak job
-        run: tar czf unpacked.tgz -C desktop/dist linux-unpacked
-      - uses: actions/upload-artifact@v4
-        with: { name: linux, path: 'desktop/dist/*.AppImage*' }
-      - uses: actions/upload-artifact@v4
-        with: { name: linux-unpacked, path: unpacked.tgz }
-
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm install
-        working-directory: desktop
-      - run: npm run dist:win
-        working-directory: desktop
-      - uses: actions/upload-artifact@v4
-        with: { name: windows, path: desktop/dist/*-windows-portable.exe }
-
   native-desktop:
     uses: ./.github/workflows/native-desktop.yml
 
-  flatpak:
-    needs: linux
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
-      options: --privileged
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: linux-unpacked }
-      - name: Unpack the app and fill in the app id
-        id: render
-        run: |
-          mkdir -p desktop/dist
-          tar xzf unpacked.tgz -C desktop/dist
-          BRANCH=master; case "${{ github.ref_name }}" in *-*) BRANCH=beta;; esac   # pre-releases go to the beta channel
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-          echo "id=$(scripts/render-flatpak.sh '${{ github.repository_owner }}' "$BRANCH")" >> "$GITHUB_OUTPUT"
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
-        with:
-          bundle: Couchtunes.flatpak
-          branch: ${{ steps.render.outputs.branch }}
-          manifest-path: flatpak/out/${{ steps.render.outputs.id }}.yml
-          cache-key: flatpak-builder-${{ github.sha }}
-      - uses: actions/upload-artifact@v4
-        with: { name: flatpak, path: Couchtunes.flatpak }
-
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [webos, linux, windows, flatpak, native, native-desktop]
+    needs: [webos, native, native-desktop]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: '{webos,linux,windows,flatpak,native-ipk,native-linux,native-windows,native-appimage,native-flatpak}'
+          pattern: '{webos,native-ipk,native-linux,native-windows,native-appimage,native-flatpak}'
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
@@ -153,7 +92,7 @@ jobs:
         with: { name: native-ipk, path: native-ipk }
       - run: node scripts/gen-hbc-repo.mjs ipk/*.ipk "${{ github.repository_owner }}" "${{ github.event.repository.name }}" "${{ github.ref_name }}" site native-ipk/*.ipk
       - uses: actions/download-artifact@v4
-        with: { name: flatpak, path: flatpak-bundle }
+        with: { name: native-flatpak, path: flatpak-bundle }
       - name: Build the signed Flatpak repository
         env:
           GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
@@ -192,7 +131,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: flatpak, path: flatpak-bundle }
+        with: { name: native-flatpak, path: flatpak-bundle }
       - name: Keep the Homebrew Channel files that are already published
         run: |
           mkdir -p site/screenshots
