@@ -1,6 +1,6 @@
 {
   "name": "couchtunes",
-  "version": "2.16.11",
+  "version": "2.17.0-beta.1",
   "description": "An Apple Music-style player for your Navidrome server, built for TVs and big screens",
   "author": "Omar Ashraf",
   "homepage": "https://github.com/CaptechOmar/Couchtunes",
