@@ -1,0 +1,15 @@
+{
+  "id": "tv.captechomar.couchtunes",
+  "version": "0.2.36",
+  "type": "native",
+  "title": "Couchtunes Native Beta",
+  "appDescription": "The native (C++/SDL2) version of Couchtunes: the same Apple Music-style Navidrome player, but it opens faster, scrolls smoother and uses far less CPU and memory while music plays. Listen now, Library, Favorites and Search; Now Playing with Up next and synced lyrics; internet radio; scrobbling; the next song preloads. Install only one of Couchtunes Web and Couchtunes Native. Screenshots and more: https://github.com/CaptechOmar/Couchtunes",
+  "iconUri": "https://raw.githubusercontent.com/CaptechOmar/Couchtunes/hbc-beta/native-icon.png",
+  "sourceUrl": "https://github.com/CaptechOmar/Couchtunes",
+  "rootRequired": false,
+  "ipkUrl": "https://github.com/CaptechOmar/Couchtunes/releases/download/v2.17.0-beta.1/tv.captechomar.couchtunes_0.2.36_arm.ipk",
+  "ipkHash": {
+    "sha256": "4c53855182a081db1dc0d6cfec30bdce8f79207bfbd83323f525f7e3c0d5ceae"
+  },
+  "ipkSize": 4493020
+}
