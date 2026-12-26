@@ -529,7 +529,7 @@ static bool gWave = false;   // set while it is on screen, so the idle throttle 
 static void drawWave(int cx, int cy, float amp, bool dark, int alpha) {
   static const float base[5] = {163.84f, 389.12f, 245.76f, 573.44f, 317.44f};   // the icon's bar heights (in a 1024 grid)
   static const float fr[5] = {5.3f, 4.1f, 6.2f, 3.6f, 4.8f}, ph[5] = {0.f, 1.7f, 3.1f, 4.4f, 5.6f};
-  const float sc = 0.058f, t = SDL_GetTicks() / 1000.f; SDL_Color col = dark ? SDL_Color{22, 28, 31, 255} : SDL_Color{255, 255, 255, 255};
+  const float sc = 0.0522f, t = SDL_GetTicks() / 1000.f; SDL_Color col = dark ? SDL_Color{22, 28, 31, 255} : SDL_Color{255, 255, 255, 255};
   int bw = std::max(3, (int)(81.92f * sc + 0.5f));
   for (int i = 0; i < 5; i++) {
     float v = 0.5f + 0.5f * (0.62f * sinf(t * fr[i] + ph[i]) + 0.38f * sinf(t * fr[i] * 1.9f + ph[i] * 2.3f));
@@ -1662,7 +1662,7 @@ static void drawNow(float dt) {
       if (cur) {   // the playing song: the waveform dances in the middle of its cover (dark on a light cover), softly shaded so it reads on any picture
         static float waveAmp = 0; waveAmp += ((player.playing && !player.paused ? 1.f : 0.f) - waveAmp) * std::min(1.f, dt * 6.f);
         Tex* ct = coverGet(qs.cover, 120, false); bool dark = ct && ct->lum > 0.6f;
-        rr(lx + 20, y + (QH - 64) / 2, 64, 64, 6, dark ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(70 * qa));
+        rr(lx + 20, y + (QH - 64) / 2, 64, 64, (int)(64 * coverRadius(120) + 0.5f), dark ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(70 * qa));
         drawWave(lx + 52, y + QH / 2, waveAmp, dark, (int)(255 * qa));
       }
       drawText(F(20, 0), qs.artist, tx, y + 72, white, maxw, 0, (int)(153 * qa * (past ? 0.5f : 1.f)));
