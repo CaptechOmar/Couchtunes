@@ -202,7 +202,7 @@ static Font* F(int px, int weight = 0) {
 static float fTop(Font* f) { return (f->ascent + 1) / f->sc; }    // from the text's top edge down to its baseline, in layout pixels
 static float fHeight(Font* f) { return f->height / f->sc; }
 
-struct Tex { SDL_Texture* t = nullptr; SDL_Texture* blur = nullptr; int w = 0, h = 0; int used = 0; bool hasAcc = false; SDL_Color acc{255, 255, 255, 255}, ink{30, 38, 42, 255}; };
+struct Tex { SDL_Texture* t = nullptr; SDL_Texture* blur = nullptr; int w = 0, h = 0; int used = 0; bool hasAcc = false; float lum = 0.5f; SDL_Color acc{255, 255, 255, 255}, ink{30, 38, 42, 255}; };
 
 static std::map<std::string, Tex> textCache;
 static int textDeferredFrame = -100; static Uint32 splashRelease = 0;
@@ -356,7 +356,7 @@ static void icon(icons::Id id, int cx, int cy, int size, SDL_Color c, int a = 25
 
 // ---------------------------------------------------------------- covers (decoded on workers, uploaded on the main thread)
 
-struct CoverData { SDL_Surface* sf = nullptr; SDL_Surface* tiny = nullptr; bool hasAcc = false; SDL_Color acc{255, 255, 255, 255}, ink{30, 38, 42, 255}; };
+struct CoverData { SDL_Surface* sf = nullptr; SDL_Surface* tiny = nullptr; bool hasAcc = false; float lum = 0.5f; SDL_Color acc{255, 255, 255, 255}, ink{30, 38, 42, 255}; };
 static std::mutex coverMu;
 static std::map<std::string, CoverData> coverReady;
 static std::set<std::string> coverAsked; static std::atomic<int> coversPending{0}; static bool perfShow = false;
@@ -369,6 +369,16 @@ static void hslToRgb(float h, float s, float l, SDL_Color& o) {
   o = {(Uint8)(f(0) * 255), (Uint8)(f(8) * 255), (Uint8)(f(4) * 255), 255};
 }
 static void accentFromHue(float h, float s, SDL_Color& acc, SDL_Color& ink) { hslToRgb(h, std::max(0.28f, std::min(0.65f, s)), 0.80f, acc); hslToRgb(h, 0.45f, 0.15f, ink); }
+// how light the middle of the cover is (0 dark .. 1 light): decides whether the Up next waveform is drawn white or dark
+static float centerLum(SDL_Surface* s) {
+  double sum = 0; int n = 0;
+  for (int y = 0; y < 12; y++) for (int x = 0; x < 12; x++) {
+    int yy = s->h / 4 + y * (s->h / 2) / 12, xx = s->w / 4 + x * (s->w / 2) / 12;
+    Uint32 p = ((Uint32*)((Uint8*)s->pixels + yy * s->pitch))[xx];
+    sum += 0.2126 * ((p >> 16) & 255) + 0.7152 * ((p >> 8) & 255) + 0.0722 * (p & 255); n++;
+  }
+  return (float)(sum / n / 255.0);
+}
 static void accentFromSurface(SDL_Surface* s, SDL_Color& acc, SDL_Color& ink) {
   double R_ = 0, G_ = 0, B_ = 0, W_ = 0;
   for (int y = 0; y < 24; y++) for (int x = 0; x < 24; x++) {
@@ -469,7 +479,7 @@ static void askCover(const std::string& id, int size, bool circle) {
         SDL_Surface* s = SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_ARGB8888, 0); SDL_FreeSurface(raw);
         if (s) {
           if (size >= 500) {   // a tiny copy, stretched over the screen, becomes the blurred Now Playing background
-            cd.tiny = blurredTiny(s); accentFromSurface(s, cd.acc, cd.ink); cd.hasAcc = true;
+            cd.tiny = blurredTiny(s); accentFromSurface(s, cd.acc, cd.ink); cd.hasAcc = true; cd.lum = centerLum(s);
           }
           roundCorners(s, circle ? std::min(s->w, s->h) / 2.0f : std::min(s->w, s->h) * coverRadius(size));
           cd.sf = s;
@@ -490,7 +500,7 @@ static void pumpCovers() {
       SDL_SetTextureBlendMode(t.t, SDL_BLENDMODE_BLEND); SDL_FreeSurface(g.second.sf);
     }
     if (g.second.tiny) { SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1"); t.blur = SDL_CreateTextureFromSurface(R, g.second.tiny); SDL_FreeSurface(g.second.tiny); }
-    t.hasAcc = g.second.hasAcc; t.acc = g.second.acc; t.ink = g.second.ink;
+    t.hasAcc = g.second.hasAcc; t.lum = g.second.lum; t.acc = g.second.acc; t.ink = g.second.ink;
     coverTex[g.first] = t;
   }
   if (frameNo % 240 == 0 && coverTex.size() > 220) {   // forget covers that have not been on screen for a while
@@ -511,6 +521,23 @@ static void drawCover(const std::string& id, int x, int y, int w, int h, int siz
   if (t && t->t) { SDL_Rect d{x, y, w, h}; SDL_RenderCopy(R, t->t, nullptr, &d); }
   else if (circle) rr(x, y, w, h, w / 2, {0, 0, 0, 255}, 22);
   else rr(x, y, w, h, r, {0, 0, 0, 255}, 22);
+}
+
+
+// The dancing waveform on the playing song's cover in Up next (the shape of the web app's icon): five bars that move while the song plays
+static bool gWave = false;   // set while it is on screen, so the idle throttle keeps the frames coming
+static void drawWave(int cx, int cy, float amp, bool dark, int alpha) {
+  static const float base[5] = {163.84f, 389.12f, 245.76f, 573.44f, 317.44f};   // the icon's bar heights (in a 1024 grid)
+  static const float fr[5] = {5.3f, 4.1f, 6.2f, 3.6f, 4.8f}, ph[5] = {0.f, 1.7f, 3.1f, 4.4f, 5.6f};
+  const float sc = 0.058f, t = SDL_GetTicks() / 1000.f; SDL_Color col = dark ? SDL_Color{22, 28, 31, 255} : SDL_Color{255, 255, 255, 255};
+  int bw = std::max(3, (int)(81.92f * sc + 0.5f));
+  for (int i = 0; i < 5; i++) {
+    float v = 0.5f + 0.5f * (0.62f * sinf(t * fr[i] + ph[i]) + 0.38f * sinf(t * fr[i] * 1.9f + ph[i] * 2.3f));
+    float h = (base[i] * (1 - amp) + (0.2f + 0.8f * v) * 573.44f * amp) * sc;
+    int hh = std::max(bw, (int)(h + 0.5f)), x = cx + (int)((i - 2) * 153.6f * sc) - bw / 2;
+    rr(x, cy - hh / 2, bw, hh, bw / 2, col, alpha);
+  }
+  if (amp > 0.01f) gWave = true;
 }
 
 // ---------------------------------------------------------------- player
@@ -1632,7 +1659,12 @@ static void drawNow(float dt) {
       drawCover(qs.cover, lx + 20, y + (QH - 64) / 2, 64, 64, 120, false, 6);
       int tx = lx + 105, maxw = lw - 125 - 20;
       drawText(F(23, 1), qs.title, tx, y + 43, white, maxw, 0, al);
-      if (cur) { int tw = std::min(textW(F(23, 1), qs.title), maxw); fillA(tx, y + 51, tw, 3, ACCENT, (int)(255 * qa)); }
+      if (cur) {   // the playing song: the waveform dances in the middle of its cover (dark on a light cover), softly shaded so it reads on any picture
+        static float waveAmp = 0; waveAmp += ((player.playing && !player.paused ? 1.f : 0.f) - waveAmp) * std::min(1.f, dt * 6.f);
+        Tex* ct = coverGet(qs.cover, 120, false); bool dark = ct && ct->lum > 0.6f;
+        rr(lx + 20, y + (QH - 64) / 2, 64, 64, 6, dark ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, (int)(70 * qa));
+        drawWave(lx + 52, y + QH / 2, waveAmp, dark, (int)(255 * qa));
+      }
       drawText(F(20, 0), qs.artist, tx, y + 72, white, maxw, 0, (int)(153 * qa * (past ? 0.5f : 1.f)));
       int ii = i, vis0 = std::max(y, lt), vis1 = std::min(y + QH, lt + QLIST);
       if (vis1 > vis0) addHit(lx + 3, vis0, lw - 6, vis1 - vis0, [ii] { npRow = 6; npQ = ii; });
@@ -3035,8 +3067,8 @@ int main(int argc, char** argv) {
     SDL_RenderPresent(R);
     frameNo++;
     if (!shot) {   // idle: nothing pressed for a while and nothing that needs smooth motion on screen, so sleep (any key wakes it at once)
-      bool smooth = splashTex || coversPending.load() > 0 || frameNo - textDeferredFrame < 30 || (npE > 0 && (npMode == 2 || player.radioOn)) || SDL_GetTicks() < toastUntil || loginOpen;
-      gThrottled = false;
+      bool smooth = splashTex || coversPending.load() > 0 || frameNo - textDeferredFrame < 30 || (npE > 0 && (npMode == 2 || player.radioOn)) || SDL_GetTicks() < toastUntil || loginOpen || gWave;
+      gWave = false; gThrottled = false;
       if (!smooth && SDL_GetTicks() - lastInT > 2500) { gThrottled = true; SDL_Event ev; if (SDL_WaitEventTimeout(&ev, 90)) SDL_PushEvent(&ev); }
     }
     if (shot && frameNo >= shotFrames && (!script || stepAt >= steps.size())) { savePng(shot); quitReq = true; }

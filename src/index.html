@@ -385,7 +385,20 @@ body.is-playing .np-art{transform:none;box-shadow:0 30px 80px rgba(0,0,0,.5)}
 .np-q .qi:focus,.tv .np-q .qi:focus{background:rgba(255,255,255,.2);outline:none;box-shadow:none}
 .np-q .qi:focus-visible,.tv .np-q .qi:focus-visible{background:rgba(255,255,255,.2);outline:none;box-shadow:none}
 .np-q .qi small{color:rgba(255,255,255,.6)}
-.np-q .qi.cur b{color:#fff;text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:.2rem}
+/* The playing song's cover in the Up next / queue lists carries a dancing waveform (the shape of the waveform icon); it turns dark on a light cover */
+.qa .wv{display:none;position:absolute;inset:0;align-items:center;justify-content:center;gap:7%;background:rgba(0,0,0,.28);color:#fff}
+.qa.lt .wv{background:rgba(255,255,255,.3);color:#161c1f}
+.qi.cur .wv{display:flex}
+.wv i{display:block;width:8%;height:52%;border-radius:99px;background:currentColor;transform:scaleY(var(--b));transform-origin:center;will-change:transform}
+.wv i:nth-child(1){--b:.286}.wv i:nth-child(2){--b:.679}.wv i:nth-child(3){--b:.429}.wv i:nth-child(4){--b:1}.wv i:nth-child(5){--b:.553}
+.is-playing .qi.cur .wv i{animation:wvdance 1.1s ease-in-out infinite alternate}
+.is-playing .qi.cur .wv i:nth-child(1){animation-duration:.85s;animation-delay:-.2s}
+.is-playing .qi.cur .wv i:nth-child(2){animation-duration:1.15s;animation-delay:-.7s}
+.is-playing .qi.cur .wv i:nth-child(3){animation-duration:.7s;animation-delay:-.4s}
+.is-playing .qi.cur .wv i:nth-child(4){animation-duration:1.3s;animation-delay:-.1s}
+.is-playing .qi.cur .wv i:nth-child(5){animation-duration:.95s;animation-delay:-.9s}
+@keyframes wvdance{0%{transform:scaleY(.2)}35%{transform:scaleY(.85)}60%{transform:scaleY(.4)}100%{transform:scaleY(1)}}
+@media (prefers-reduced-motion:reduce){.is-playing .qi.cur .wv i{animation:none}}
 .np-q .qa{background:rgba(255,255,255,.12)}
 .np-ly{display:flex;flex:0 1 auto;flex-direction:column;min-height:0;max-height:0;opacity:0;overflow:hidden;margin-top:-1.4rem;
   transition:max-height .45s cubic-bezier(.2,.8,.2,1),opacity .3s ease,margin .45s cubic-bezier(.2,.8,.2,1)}
@@ -1670,10 +1683,11 @@ function renderQueue() {
   if (!P.queue.length) { list.innerHTML = '<div class="q-empty">Nothing is queued. Play an album or song to start.</div>'; return; }
   list.innerHTML = P.queue.map((s, i) => `
     <div class="qi${i === P.i ? ' cur' : ''}${i < P.i ? ' past' : ''}" data-qi="${i}" tabindex="0" role="button" aria-label="Play ${esc(s.title)}">
-      <span class="qa">${s.radio ? '' : `<img loading="lazy" alt="" src="${coverUrl(s.coverArt || s.id, 80)}" onerror="this.remove()">`}</span>
+      <span class="qa">${s.radio ? '' : `<img loading="lazy" alt="" src="${coverUrl(s.coverArt || s.id, 80)}" onerror="this.remove()">`}<span class="wv" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></span>
       <span class="qt"><b>${esc(s.title)}</b><small>${esc(s.artist)}</small></span>
     </div>`).join('');
   const c = $('.qi.cur', list);
+  if (c) paintWaveTone(c.querySelector('.qa'), cur());
   if (keep !== null) {   // a row was focused (e.g. just chosen to play): the rebuilt row keeps the focus and the scroll place
     const f = $(`.qi[data-qi="${keep}"]`, list);
     if (f) { list.scrollTop = keepTop; f.focus({ preventScroll: true }); return; }
@@ -2085,6 +2099,24 @@ function npAccent(url) {
       root.style.setProperty('--kk-rgb', base.join(','));
       root.style.setProperty('--kk-hi1', mixw(0.25)); root.style.setProperty('--kk-hi2', mixw(0.35));
       root.style.setProperty('--kk-ink', 'rgb(' + hsl(0.15, Math.min(sat, 0.5)).join(',') + ')');
+    } catch (e) {}
+  };
+  img.src = url;
+}
+/* Is the middle of the playing song's cover light? Then its waveform is drawn dark. Read once per cover through a CORS image; without it the waveform stays white. */
+const waveLum = {};
+function paintWaveTone(qa, song) {
+  if (!qa || !song || song.radio) return;
+  const url = coverUrl(song.coverArt || song.id, 80), apply = l => qa.classList.toggle('lt', l > 0.6);
+  if (url in waveLum) { apply(waveLum[url]); return; }
+  waveLum[url] = 0;
+  const img = new Image(); img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    try {
+      const c = document.createElement('canvas'); c.width = c.height = 8; const g = c.getContext('2d'); g.drawImage(img, img.width / 4, img.height / 4, img.width / 2, img.height / 2, 0, 0, 8, 8);
+      const d = g.getImageData(0, 0, 8, 8).data; let l = 0;
+      for (let i = 0; i < d.length; i += 4) l += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+      waveLum[url] = l / 64 / 255; document.querySelectorAll('.qi.cur .qa').forEach(e => e.classList.toggle('lt', waveLum[url] > 0.6));
     } catch (e) {}
   };
   img.src = url;
