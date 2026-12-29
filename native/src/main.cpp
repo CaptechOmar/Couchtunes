@@ -2042,7 +2042,7 @@ static std::vector<std::vector<Key>> kbRows() {
   Key layoutKey = fn(skLayout ? "QWERTY" : "A\xE2\x80\x93Z", "layout");
   if (skMode == 1) {
     rows.push_back({fn("abc", "mode"), fn("space", "space")});
-    rows.push_back(chars(splitCp("1234567890"))); rows.push_back(chars(splitCp(".:/-_@+&?!"))); auto r3 = chars(splitCp(",#%=^*()[]")); r3.push_back(del); rows.push_back(r3);
+    rows.push_back(chars(splitCp("1234567890"))); rows.push_back(chars(splitCp(".:/-_@+&?!"))); rows.push_back(chars(splitCp(",#%=^*()[]"))); auto r4 = chars(splitCp("{}~`|\\;'\"<>$")); r4.push_back(del); rows.push_back(r4);   // the same characters, in the same order, as the web version's 123 keys
   } else if (skMode == 2) {
     rows.push_back({layoutKey, fn("123", "mode"), fn("ABC", "lang"), fn("space", "space")});
     if (skLayout) {
@@ -2972,6 +2972,7 @@ int main(int argc, char** argv) {
 #ifndef COUCHTUNES_WEBOS
       else if (s == "KEYTAB") { keysTab = 1; padKind = 2; } else if (s == "KEYTABX") { keysTab = 1; padKind = 1; }
 #endif
+      else if (s == "SYM") { skMode = 1; }
       else if (s == "DARK") { darkTheme = !darkTheme; setTheme(darkTheme); makeBackground(); }
     }
 #ifndef COUCHTUNES_WEBOS
