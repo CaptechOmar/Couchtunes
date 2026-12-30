@@ -146,8 +146,14 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE). The desktop builds include Electron, which is MIT licensed, and Chromium, whose licenses ship inside each build.
+[MIT](LICENSE). The older Electron desktop builds (up to 2.16.x) included Electron, which is MIT licensed, and Chromium, whose licenses shipped inside each build.
 
 Ogg Opus playback on TVs uses [ogg-opus-decoder](https://github.com/eshaz/wasm-audio-decoders) (MIT, © Ethan Halsall), embedded in the app. Added by [@Grumley](https://github.com/Grumley) in #3.
+
+The native app (`native/`) includes these third-party libraries:
+- [dr_flac](https://github.com/mackron/dr_libs) by David Reid, the FLAC decoder (public domain or MIT-0), as `native/src/dr_flac.h`.
+- [minimp3](https://github.com/lieff/minimp3) by lieff, the MP3 decoder (CC0), as `native/src/minimp3.h`.
+- [SDL2](https://libsdl.org), SDL2_image and SDL2_mixer (zlib license), [libcurl](https://curl.se) (curl license), [FreeType](https://freetype.org) (FreeType License) and [HarfBuzz](https://harfbuzz.github.io) (MIT), linked into the builds.
+- The [Inter](https://rsms.me/inter/) typeface (SIL Open Font License) and [Playpen Sans Arabic](https://fonts.google.com/specimen/Playpen+Sans+Arabic) (SIL Open Font License); their license texts are in `native/assets/`.
 
 The Linux and Flatpak icon (and the logo at the top of this page) is based on the Apple Music icon from [MoreWaita](https://github.com/somepaulo/MoreWaita) by somepaulo and contributors ([GPL-3.0](https://github.com/somepaulo/MoreWaita/blob/main/LICENSE)), modified with a different note. See [docs/branding](docs/branding/README.md).
