@@ -1,0 +1,27 @@
+{
+  "packages": [
+    {
+      "id": "tv.captechomar.couchtunes",
+      "title": "Couchtunes",
+      "iconUri": "https://raw.githubusercontent.com/CaptechOmar/Couchtunes/hbc-native/icon.png",
+      "manifestUrl": "https://raw.githubusercontent.com/CaptechOmar/Couchtunes/hbc-native/tv.captechomar.couchtunes.manifest.json",
+      "manifest": {
+        "id": "tv.captechomar.couchtunes",
+        "version": "0.2.66",
+        "type": "native",
+        "title": "Couchtunes",
+        "appDescription": "Native (C++/SDL2) Couchtunes player for Navidrome and other Subsonic servers. Experimental.",
+        "iconUri": "https://raw.githubusercontent.com/CaptechOmar/Couchtunes/hbc-native/icon.png",
+        "sourceUrl": "https://github.com/CaptechOmar/Couchtunes",
+        "rootRequired": false,
+        "ipkUrl": "https://raw.githubusercontent.com/CaptechOmar/Couchtunes/hbc-native/tv.captechomar.couchtunes_0.2.66_arm.ipk",
+        "ipkHash": {
+          "sha256": "02fe4b9197f734b05d2f9b9208bac43f401521284b85f6b0728f28239f9433d8"
+        },
+        "ipkSize": 4494126
+      },
+      "pool": "main",
+      "shortDescription": "Native Couchtunes (experimental)"
+    }
+  ]
+}
