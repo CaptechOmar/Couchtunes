@@ -2496,7 +2496,11 @@ static std::string lastKeyDbg, lastEvDbg;
 #ifndef COUCHTUNES_WEBOS
 // ---- computer version: the Shortcuts window with a Keyboard tab and a Controller tab (the layout follows the connected pad)
 static int padKind = 0;            // 0 none connected, 1 Xbox-style, 2 PlayStation
-static bool lastInputPad = false;  // the last input came from a controller
+static bool lastInputPad = false;
+#ifndef COUCHTUNES_WEBOS
+static bool cursorHidden = false;
+static void setCursorHidden(bool h) { if (h == cursorHidden) return; cursorHidden = h; SDL_ShowCursor(h ? SDL_DISABLE : SDL_ENABLE); }
+#endif  // the last input came from a controller
 static int keysTab = 0;            // 0 keyboard, 1 controller
 static bool keysWasOpen = false;
 static int keysFocus = 0;           // 0 the tabs, 1 the Done button
@@ -2760,7 +2764,11 @@ static bool padPoll(SDL_Window* win) {   // returns true while any button is hel
     if (!focus) { if (down) held[name] = 0xFFFFFFFFu; else held.erase(name); return; }   // a window that is not in front ignores the pad
     if (!down) { held.erase(name); return; }
     auto it = held.find(name);
-    if (it == held.end()) { held[name] = now + 380; lastInputPad = true; fn(); }
+    if (it == held.end()) { held[name] = now + 380; lastInputPad = true;
+#ifndef COUCHTUNES_WEBOS
+      setCursorHidden(true);
+#endif
+      fn(); }
     else if (repeat && it->second != 0xFFFFFFFFu && now >= it->second) { it->second = now + 110; fn(); }
   };
   int ax = axis(SDL_CONTROLLER_AXIS_LEFTX), ay = axis(SDL_CONTROLLER_AXIS_LEFTY);
@@ -2903,6 +2911,9 @@ int main(int argc, char** argv) {
       if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) padsRefresh();
       if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED || e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)) needTextScale = true;
       if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN) lastInputPad = false;
+      // The pointer hides while keys or a pad are used and returns when the mouse moves, clicks or scrolls
+      if (e.type == SDL_KEYDOWN || e.type == SDL_TEXTINPUT || e.type == SDL_CONTROLLERBUTTONDOWN) setCursorHidden(true);
+      else if ((e.type == SDL_MOUSEMOTION && (e.motion.xrel || e.motion.yrel)) || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEWHEEL) setCursorHidden(false);
 #endif
       if (e.type == SDL_QUIT) { if (quitOpen) quitReq = true; else { hits.clear(); doCmd(Cmd::Back); } }
       else if (e.type == SDL_KEYDOWN) {
